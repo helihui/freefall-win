@@ -1,0 +1,85 @@
+"""主题：深色、霓虹青紫渐变。"""
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPixmap, QPen
+
+ACCENT = QColor("#22d3ee")
+ACCENT2 = QColor("#a855f7")
+AMBER = QColor("#f59e0b")
+RED = QColor("#ef4444")
+GREEN = QColor("#22c55e")
+BG = QColor(18, 18, 24, 236)
+FG = QColor("#f4f4f5")
+MUTED = QColor("#a1a1aa")
+
+STATE_COLORS = {
+    "listening": (QColor("#22d3ee"), QColor("#3b82f6")),
+    "thinking": (QColor("#a855f7"), QColor("#22d3ee")),
+    "working": (QColor("#22d3ee"), QColor("#a855f7")),
+    "paused": (AMBER, QColor("#fbbf24")),
+    "error": (RED, QColor("#f97316")),
+    "done": (GREEN, QColor("#22d3ee")),
+    "idle": (QColor("#22d3ee"), QColor("#a855f7")),
+}
+
+QSS = """
+* { font-family: "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI"; color: #f4f4f5; }
+#Panel { background: rgba(20,20,27,245); border: 1px solid rgba(255,255,255,30); border-radius: 16px; }
+QLineEdit#Ask { background: rgba(255,255,255,14); border: 1px solid rgba(255,255,255,28); border-radius: 12px;
+                padding: 10px 12px; font-size: 15px; selection-background-color: #7c3aed; }
+QLineEdit#Ask:focus { border: 1px solid #22d3ee; }
+QPushButton { background: rgba(255,255,255,16); border: 1px solid rgba(255,255,255,26); border-radius: 9px;
+              padding: 6px 12px; font-size: 13px; }
+QPushButton:hover { background: rgba(255,255,255,30); }
+QPushButton#Primary { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #06b6d4, stop:1 #8b5cf6); border: none; font-weight: 600; }
+QPushButton#Danger { background: rgba(239,68,68,200); border: none; font-weight: 600; }
+QPushButton#Icon { background: transparent; border: none; padding: 4px; font-size: 16px; }
+QPushButton#Icon:hover { background: rgba(255,255,255,24); }
+QPushButton#Seg { border-radius: 8px; padding: 5px 0px; font-size: 12px; background: transparent; border: none; color: #a1a1aa; }
+QPushButton#Seg:checked { background: rgba(255,255,255,30); color: #ffffff; font-weight: 600; }
+#SegBox { background: rgba(255,255,255,10); border-radius: 10px; }
+QLabel#Title { font-size: 15px; font-weight: 700; }
+QLabel#Muted { color: #a1a1aa; font-size: 12px; }
+QLabel#Task { font-size: 14px; font-weight: 600; }
+QListWidget { background: transparent; border: none; font-size: 13px; outline: none; }
+QListWidget::item { padding: 4px 2px; border-radius: 6px; }
+QListWidget::item:selected { background: rgba(255,255,255,18); }
+QScrollBar:vertical { background: transparent; width: 8px; }
+QScrollBar::handle:vertical { background: rgba(255,255,255,40); border-radius: 4px; min-height: 20px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QDialog, QTabWidget::pane, QWidget#SettingsPage { background: #16161d; }
+QTabBar::tab { background: transparent; padding: 8px 14px; color: #a1a1aa; }
+QTabBar::tab:selected { color: #ffffff; border-bottom: 2px solid #22d3ee; }
+QComboBox, QLineEdit, QSpinBox { background: rgba(255,255,255,14); border: 1px solid rgba(255,255,255,30);
+              border-radius: 7px; padding: 5px 8px; min-height: 20px; }
+QComboBox QAbstractItemView { background: #1f1f28; selection-background-color: #7c3aed; }
+QCheckBox { spacing: 8px; }
+QToolTip { background: #1f1f28; color: #f4f4f5; border: 1px solid #333; }
+"""
+
+
+def pointer_path(size: float) -> QPainterPath:
+    """伴随光标的形状：圆润的箭头。尖端在 (0,0)。"""
+    s = size
+    p = QPainterPath()
+    p.moveTo(0, 0)
+    p.lineTo(s * 0.92, s * 0.38)
+    p.quadTo(s * 0.52, s * 0.50, s * 0.40, s * 0.92)
+    p.closeSubpath()
+    return p
+
+
+def app_icon(size: int = 64) -> QIcon:
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    g = QLinearGradient(QPointF(0, 0), QPointF(size, size))
+    g.setColorAt(0, ACCENT)
+    g.setColorAt(1, ACCENT2)
+    p.translate(size * 0.14, size * 0.10)
+    path = pointer_path(size * 0.80)
+    p.setPen(QPen(QColor(255, 255, 255, 230), size / 22))
+    p.setBrush(g)
+    p.drawPath(path)
+    p.end()
+    return QIcon(pm)

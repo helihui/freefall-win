@@ -1,0 +1,543 @@
+"""大脑：看屏幕 -> 规划模型流式写命令 -> 每写完一行就过安全门并执行 -> 等画面稳定 -> 再看。
+
+速度来自：
+- 命令逐行执行：模型还在写第二行，第一行已经点下去了
+- 截屏与 UIA 元素表并行采集；按住说话期间就预先采集（预取），松手即用
+- 画面稳定门：动作后不是死等，而是屏幕一停就继续
+- 即时命令：常见操作不走模型
+"""
+from __future__ import annotations
+
+import concurrent.futures as cf
+import json
+import queue
+import threading
+import time
+import traceback
+from dataclasses import dataclass, field
+from typing import Callable
+
+from . import capture, instant, uia, win32
+from .commands import ACTING, INK, Command, ParseError, describe, parse
+from .config import Settings, data_dir
+from .executor import Executor
+from .prompt import build_context, system_prompt
+from .providers import Msg, ProviderError, lines_from, make_provider
+from .safety import SafetyGate
+
+EventFn = Callable[[str, dict], None]
+ConfirmFn = Callable[[str, str], bool]
+
+
+@dataclass
+class Observation:
+    frame: capture.Frame
+    elements: list[uia.Element]
+    hwnd: int
+    app: str
+    title: str
+    uia_ms: float = 0.0
+    t: float = field(default_factory=time.monotonic)
+
+
+class Agent:
+    def __init__(self, settings: Settings, on_event: EventFn, confirm: ConfirmFn | None = None):
+        self.s = settings
+        self.emit = on_event
+        self.confirm = confirm or (lambda desc, reason: False)
+        self.stop = threading.Event()
+        self.executor = Executor(settings.mode, self.stop)
+        self.busy = False
+        self.started_at = 0.0
+        self.history: list[str] = []
+        self.history_t = 0.0
+        self.last_scroll: tuple[float, int, int] | None = None
+        self._prefetch: cf.Future | None = None
+        self._pool = cf.ThreadPoolExecutor(4, thread_name_prefix="ff")
+        self._thread: threading.Thread | None = None
+        self.provider = None
+
+    # ------------------------------------------------------------ 外部接口
+    def reload(self, settings: Settings) -> None:
+        self.s = settings
+        self.provider = None
+
+    def _provider(self):
+        if self.provider is None:
+            self.provider = make_provider(self.s)
+        return self.provider
+
+    def prefetch(self) -> None:
+        """按住说话时调用：提前截屏 + 读元素 + 预热模型连接。"""
+        if self.busy:
+            return
+        self._prefetch = self._pool.submit(self.observe)
+        self._pool.submit(lambda: self._provider().warmup())
+
+    def submit(self, text: str, pointer: tuple[int, int] | None = None) -> bool:
+        text = (text or "").strip()
+        if not text or self.busy:
+            return False
+        self.busy = True
+        self.stop.clear()
+        self.executor.mode = self.s.mode
+        self._thread = threading.Thread(target=self._run, args=(text, pointer), daemon=True, name="agent")
+        self._thread.start()
+        return True
+
+    def cancel(self, reason: str = "已停止") -> None:
+        if not self.busy:
+            return
+        self.stop.set()
+        self.executor.release_everything()
+        self.emit("stopped", {"reason": reason})
+
+    def user_input(self) -> None:
+        """钩子发现用户真实操作（非我们注入的）时调用：驾驶/演练模式下用户接管。"""
+        if (self.busy and self.s.user_takeover and self.s.mode in ("drive", "dry-run")
+                and time.monotonic() - self.started_at > 0.6
+                and time.monotonic() - self.executor.last_injected > 0.25):
+            self.cancel("你动了鼠标或键盘，已交还控制")
+
+    # ------------------------------------------------------------ 观察
+    def observe(self) -> Observation:
+        mon = win32.working_monitor()
+        hwnd = win32.foreground_window()
+        ours = hwnd and win32.window_pid(hwnd) == __import__("os").getpid()
+        clip = (mon.left, mon.top, mon.width, mon.height)
+        fut_el = None
+        t0 = time.perf_counter()
+        if self.s.use_elements and hwnd and not ours:
+            fut_el = self._pool.submit(uia.elements, hwnd, clip)
+        frame = capture.capture(mon, self.s.image_max)
+        els = fut_el.result() if fut_el else []
+        uia_ms = (time.perf_counter() - t0) * 1000
+        app, title = win32.active_app()
+        return Observation(frame, els, hwnd, app, title, uia_ms)
+
+    def _fresh_observation(self) -> Observation:
+        f = self._prefetch
+        self._prefetch = None
+        if f is not None:
+            try:
+                ob = f.result(timeout=3)
+                if time.monotonic() - ob.t < 20 and ob.hwnd == win32.foreground_window():
+                    return ob
+            except Exception:
+                pass
+        return self.observe()
+
+    # ------------------------------------------------------------ 主循环
+    def _run(self, text: str, pointer: tuple[int, int] | None) -> None:
+        self.started_at = time.monotonic()
+        mode = self.s.mode
+        record = {"t": time.time(), "task": text, "mode": mode, "provider": f"{self.s.provider}:{self.s.effective_model()}",
+                  "steps": [], "summary": "", "ok": False}
+        self.emit("task", {"text": text, "mode": mode})
+        try:
+            if time.monotonic() - self.history_t > 900:
+                self.history.clear()
+            if self._try_instant(text, pointer, record):
+                record["ok"] = True
+                return
+            summary = self._plan_loop(text, mode, record)
+            record["summary"] = summary or ""
+            record["ok"] = summary is not None
+            if summary is not None:
+                self.history.append(f"user: {text} -> you: {summary}")
+                self.history_t = time.monotonic()
+        except ProviderError as e:
+            record["summary"] = str(e)
+            self.emit("error", {"text": str(e)})
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            record["summary"] = f"{type(e).__name__}: {e}"
+            self.emit("error", {"text": f"出错了：{e}"})
+        finally:
+            self.executor.release_everything()
+            self.busy = False
+            self._log("history.jsonl", record)
+            self.emit("idle", {"ok": record["ok"], "summary": record["summary"]})
+
+    def _try_instant(self, text: str, pointer, record) -> bool:
+        intent = instant.match(text, last_scroll=self.last_scroll, now=time.monotonic())
+        if intent is None:
+            return False
+        if intent.kind == "open":
+            from .executor import resolve_open
+            if resolve_open(intent.text)[0] in ("search", "none"):
+                return False  # 不认识的名字（可能是一句完整任务），交给模型
+        ob = self._fresh_observation()
+        f = ob.frame
+        px = f.from_screen(*pointer) if pointer else f.from_screen(*win32.cursor_pos())
+        try:
+            lines = instant.plan(intent, f.width, f.height, px)
+        except instant.InstantError as e:
+            self.emit("error", {"text": str(e)})
+            return True
+        self.emit("state", {"state": "working", "text": "即时命令"})
+        t0 = time.perf_counter()
+        for line in lines:
+            cmd = parse(line)
+            res = self._execute(cmd, ob, "pixels", SafetyGate(self.s.mode, self.s.confirmations, text), [], [], record)
+            if cmd.verb == "scroll" and res == "ok":
+                self.last_scroll = (time.monotonic(), int(cmd.args["dx"]), int(cmd.args["dy"]))
+        ms = (time.perf_counter() - t0) * 1000
+        record["summary"] = "即时命令：" + "; ".join(lines)
+        self.emit("done", {"text": f"{describe(parse(lines[0]))}（即时，{ms:.0f}ms）"})
+        return True
+
+    def _plan_loop(self, task: str, mode: str, record: dict) -> str | None:
+        provider = self._provider()
+        space = self.s.effective_space()
+        gate = SafetyGate(mode, self.s.confirmations, task)
+        max_turns = min(self.s.max_turns, 10) if mode == "dry-run" else self.s.max_turns
+        confirmed: list[str] = []
+        feedback: list[str] = []
+        notes: list[str] = []
+        messages: list[Msg] = []
+        zoom = None
+        empty_turns = 0
+
+        for turn in range(1, max_turns + 1):
+            if self.stop.is_set():
+                return None
+            self.emit("state", {"state": "thinking", "text": f"第 {turn} 步"})
+            t_turn = time.perf_counter()
+            ob = self._fresh_observation() if turn == 1 else self.observe()
+            f = ob.frame
+            cur = f.from_screen(*win32.cursor_pos())
+            el_lines = [self._fmt_el(e, f, space) for e in ob.elements]
+            el_lines = [x for x in el_lines if x]
+            ctx = build_context(task=task, width=f.width, height=f.height, turn=turn, max_turns=max_turns,
+                                app=ob.app, title=ob.title, cursor=self._to_space(cur, f, space) if cur else None,
+                                elements=el_lines, held=self.executor.held_keys, confirmed=confirmed,
+                                feedback=feedback, notes=notes, space=space, mode=mode, history=self.history)
+            feedback = []
+            images = [f.jpeg()]
+            if zoom is not None:
+                images.append(zoom)
+                ctx += "\nThe second image is the zoomed region you asked to inspect."
+                zoom = None
+            for m in messages:  # 只给最新一轮带图，控制延迟和费用
+                m.images = []
+            messages.append(Msg("user", ctx, images))
+            messages[:] = messages[-12:]
+            sysp = system_prompt(space, elements=bool(el_lines), guide=mode == "guide")
+
+            # 生产者：流式读模型输出，逐行入队
+            q: queue.Queue = queue.Queue()
+            raw: list[str] = []
+            t_first = [0.0]
+
+            def produce():
+                try:
+                    for line in lines_from(provider.stream(sysp, messages, self.stop)):
+                        if not t_first[0]:
+                            t_first[0] = time.perf_counter()
+                        raw.append(line)
+                        q.put(("line", line))
+                        if self.stop.is_set():
+                            break
+                    q.put(("end", None))
+                except Exception as e:  # noqa: BLE001
+                    q.put(("error", e))
+
+            threading.Thread(target=produce, daemon=True).start()
+
+            done_summary = None
+            n_cmds = 0
+            end_turn = False
+            exec_ms = 0.0
+            while True:
+                try:
+                    kind, val = q.get(timeout=0.1)
+                except queue.Empty:
+                    if self.stop.is_set():
+                        return None
+                    continue
+                if kind == "end":
+                    break
+                if kind == "error":
+                    if isinstance(val, ProviderError):
+                        raise val
+                    raise ProviderError(f"{provider.name}: {val}")
+                if end_turn or self.stop.is_set():
+                    continue  # 丢弃本轮剩余命令（被拒绝/已完成）
+                try:
+                    cmd = parse(val)
+                except ParseError as e:
+                    feedback.append(f"bad line {val[:40]!r}: {e}")
+                    continue
+                if cmd is None:
+                    continue
+                n_cmds += 1
+                if cmd.verb == "done":
+                    done_summary = cmd.args.get("text") or "完成"
+                    end_turn = True
+                    continue
+                if cmd.verb == "inspect":
+                    x, y = self._to_px(cmd.args["x"], cmd.args["y"], f, space)
+                    w, h = self._to_px(cmd.args["w"], cmd.args["h"], f, space)
+                    zoom = self._zoom(f, x, y, w, h)
+                    confirmed.append(cmd.raw)
+                    continue
+                if cmd.verb == "note":
+                    notes.append(cmd.args["text"])
+                    continue
+                t_ex = time.perf_counter()
+                res = self._execute(cmd, ob, space, gate, confirmed, feedback, record)
+                exec_ms += (time.perf_counter() - t_ex) * 1000
+                if res in ("denied", "stale", "error"):
+                    end_turn = True  # 让模型看新画面重新规划
+                if self.stop.is_set():
+                    return None
+
+            raw_text = "\n".join(raw)
+            messages.append(Msg("assistant", raw_text or "(no commands)"))
+            t_end = time.perf_counter()
+            self._log("runs.jsonl", {
+                "t": time.time(), "turn": turn, "provider": provider.name, "capture_ms": round(f.capture_ms, 1),
+                "observe_ms": round(ob.uia_ms, 1), "elements": len(ob.elements),
+                "first_line_ms": round((t_first[0] - t_turn) * 1000, 1) if t_first[0] else None,
+                "exec_ms": round(exec_ms, 1), "turn_ms": round((t_end - t_turn) * 1000, 1), "cmds": n_cmds})
+            self.emit("timing", {"turn": turn, "first_line_ms": (t_first[0] - t_turn) * 1000 if t_first[0] else 0,
+                                 "turn_ms": (t_end - t_turn) * 1000, "elements": len(ob.elements)})
+
+            if done_summary is not None:
+                self.emit("done", {"text": done_summary})
+                return done_summary
+            if mode == "guide" and zoom is None:
+                self.emit("done", {"text": "已讲解"})
+                return "已讲解"
+            if n_cmds == 0:
+                empty_turns += 1
+                feedback.append("Your last reply had no valid command lines. Reply with command lines only.")
+                if empty_turns >= 2:
+                    raise ProviderError("模型没有给出可执行的命令")
+            else:
+                empty_turns = 0
+            if mode not in ("dry-run", "guide"):
+                self.emit("state", {"state": "working", "text": "等待画面稳定"})
+                capture.wait_settled(win32.working_monitor(), stop=self.stop)
+        self.emit("error", {"text": f"达到最大步数 {max_turns}，已停止"})
+        return None
+
+    # ------------------------------------------------------------ 执行单条命令
+    def _execute(self, cmd: Command, ob: Observation, space: str, gate: SafetyGate,
+                 confirmed: list[str], feedback: list[str], record: dict) -> str:
+        f = ob.frame
+        els = {e.id: e for e in ob.elements}
+        v, a = cmd.verb, cmd.args
+        desc = describe(cmd, els)
+        ex = self.executor
+
+        if v == "say":
+            self.emit("say", {"text": a["text"]})
+            confirmed.append(cmd.raw)
+            return "ok"
+        if v == "wait":
+            self.stop.wait(a["ms"] / 1000)
+            confirmed.append(cmd.raw)
+            return "ok"
+        if v in INK:
+            self.emit("ink", self._ink(cmd, f, space, els))
+            confirmed.append(cmd.raw)
+            return "ok"
+
+        # 解析目标坐标与元素
+        el = els.get(a.get("id")) if "id" in a else None
+        if v.startswith("el_") and el is None:
+            feedback.append(f"{cmd.raw}: no element #{a.get('id')}")
+            return "error"
+        pt = None
+        if v in ("move", "click", "double", "scroll"):
+            pt = f.to_screen(*self._to_px(a["x"], a["y"], f, space))
+        elif v == "drag":
+            pt = f.to_screen(*self._to_px(a["x1"], a["y1"], f, space))
+        elif el is not None:
+            pt = el.center
+
+        # 安全门
+        target_role, target_name = "", ""
+        if el is not None:
+            target_role, target_name = el.role, el.name
+        elif v in ("click", "double") and pt:
+            target_role, target_name = uia.element_at(*pt)
+        focus_role, focus_pw = "", False
+        if v in ("type", "press"):
+            focus_role, _n, focus_pw = uia.focused()
+        elif v == "el_type" and el is not None:
+            focus_role, focus_pw = el.role, el.password
+        verdict = gate.check(cmd, target_name=target_name, target_role=target_role,
+                             focus_role=focus_role, focus_password=focus_pw)
+        step = {"text": desc, "raw": cmd.raw, "status": "run"}
+        if verdict.action == "deny":
+            feedback.append(f"{cmd.raw}: refused ({verdict.reason})")
+            self.emit("step", {**step, "status": "denied", "reason": verdict.reason})
+            record["steps"].append({**step, "status": "denied"})
+            return "denied"
+        if verdict.action == "confirm":
+            if ex.dry:
+                feedback.append(f"{cmd.raw}: would ask the user ({verdict.reason})")
+            else:
+                self.emit("state", {"state": "paused", "text": "等待你确认"})
+                if pt:
+                    self.emit("target", {"x": pt[0], "y": pt[1], "label": desc})
+                if not self.confirm(desc, verdict.reason):
+                    feedback.append(f"{cmd.raw}: the user declined ({verdict.reason})")
+                    self.emit("step", {**step, "status": "denied", "reason": "你取消了"})
+                    record["steps"].append({**step, "status": "declined"})
+                    return "denied"
+                if self.stop.is_set():
+                    return "stopped"
+
+        # 伴随光标先飞过去
+        self.emit("state", {"state": "working", "text": desc})
+        if pt:
+            self.emit("target", {"x": pt[0], "y": pt[1], "label": desc})
+        self.emit("step", step)
+        try:
+            res = self._do(cmd, f, space, el, pt)
+        except uia.StaleTarget as e:
+            feedback.append(f"{cmd.raw}: stale ({e})")
+            res = "stale"
+        except Exception as e:  # noqa: BLE001
+            feedback.append(f"{cmd.raw}: failed ({type(e).__name__}: {e})")
+            res = "error"
+        status = "ok" if res in ("ok",) or res.startswith("将") else "failed"
+        if isinstance(res, str) and res.startswith("error"):
+            feedback.append(f"{cmd.raw}: {res}")
+            status, res = "failed", "error"
+        self.emit("step", {**step, "status": status})
+        record["steps"].append({**step, "status": status})
+        if status == "ok":
+            confirmed.append(cmd.raw)
+        return res if status == "failed" else "ok"
+
+    def _do(self, cmd: Command, f, space, el, pt) -> str:
+        v, a, ex = cmd.verb, cmd.args, self.executor
+        if v == "move":
+            return ex.move(*pt)
+        if v == "click":
+            return ex.click(*pt, a["button"], a["count"])
+        if v == "double":
+            return ex.click(*pt, "left", 2)
+        if v == "drag":
+            p2 = f.to_screen(*self._to_px(a["x2"], a["y2"], f, space))
+            return ex.drag(*pt, *p2)
+        if v == "scroll":
+            dx, dy = a["dx"], a["dy"]
+            if space == "norm1000":  # 统一换算为截图像素
+                dx, dy = dx * f.width / 1000, dy * f.height / 1000
+            return ex.scroll(*pt, dx, dy)
+        if v == "type":
+            return ex.type_text(a["text"])
+        if v == "press":
+            return ex.press(a["keys"])
+        if v == "hold":
+            return ex.mouse_hold(a.get("button", "left")) if a["key"] == "mouse" else ex.hold(a["key"])
+        if v == "release":
+            return ex.mouse_release() if a["key"] == "mouse" else ex.release(a["key"])
+        if v == "open":
+            return ex.open(a["target"])
+        if v == "el_press":
+            if ex.dry:
+                return f"将按下 #{el.id}"
+            how = uia.press(el)
+            if not how:
+                return ex.click(*el.center)
+            return "ok"
+        if v == "el_type":
+            if ex.dry:
+                return f"将在 #{el.id} 输入"
+            if ex.mode == "background" and uia.set_value(el, a["text"]):
+                return "ok"
+            try:
+                uia.focus(el)
+            except uia.StaleTarget:
+                raise
+            except Exception:
+                ex.click(*el.center)
+            time.sleep(0.05)
+            return ex.type_text(a["text"])
+        if v == "el_focus":
+            if ex.dry:
+                return "将聚焦"
+            uia.focus(el)
+            return "ok"
+        return f"error: unsupported {v}"
+
+    # ------------------------------------------------------------ 坐标与辅助
+    @staticmethod
+    def _to_px(x: float, y: float, f, space: str) -> tuple[float, float]:
+        if space == "norm1000":
+            return x * f.width / 1000, y * f.height / 1000
+        return x, y
+
+    @staticmethod
+    def _to_space(p: tuple[int, int], f, space: str) -> tuple[int, int]:
+        if space == "norm1000":
+            return round(p[0] * 1000 / f.width), round(p[1] * 1000 / f.height)
+        return p
+
+    def _fmt_el(self, e: uia.Element, f, space: str) -> str:
+        c = f.from_screen(*e.center)
+        if c is None:
+            return ""
+        if space == "norm1000":
+            x = round((e.center[0] - f.left) * 1000 / f.src_w)
+            y = round((e.center[1] - f.top) * 1000 / f.src_h)
+        else:
+            x, y = c
+        s = f'#{e.id} {e.role} "{e.name}"'
+        if e.password:
+            s += " (password)"
+        elif e.value:
+            s += f' value="{e.value[:40]}"'
+        return s + f" @{x},{y}"
+
+    def _zoom(self, f, x, y, w, h) -> bytes | None:
+        import io
+        try:
+            img = capture.crop_zoom(f, x, y, w, h)
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=85)
+            return buf.getvalue()
+        except Exception:
+            return None
+
+    def _ink(self, cmd: Command, f, space: str, els: dict) -> dict:
+        v, a = cmd.verb, cmd.args
+
+        def sp(x, y):
+            return f.to_screen(*self._to_px(x, y, f, space))
+
+        if v == "el_point":
+            e = els.get(a["id"])
+            if e is None:
+                return {"kind": "none"}
+            return {"kind": "point", "x": e.center[0], "y": e.center[1], "label": a.get("label", "")}
+        if v == "point":
+            x, y = sp(a["x"], a["y"])
+            return {"kind": "point", "x": x, "y": y, "label": a.get("label", "")}
+        if v == "circle":
+            x, y = sp(a["x"], a["y"])
+            r = a["r"] * (f.width / 1000 if space == "norm1000" else 1) * f.scale()
+            return {"kind": "circle", "x": x, "y": y, "r": r}
+        if v == "arrow":
+            x1, y1 = sp(a["x1"], a["y1"])
+            x2, y2 = sp(a["x2"], a["y2"])
+            return {"kind": "arrow", "x1": x1, "y1": y1, "x2": x2, "y2": y2}
+        if v == "highlight":
+            x1, y1 = sp(a["x"], a["y"])
+            x2, y2 = sp(a["x"] + a["w"], a["y"] + a["h"])
+            return {"kind": "highlight", "x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1}
+        return {"kind": "clear"}
+
+    def _log(self, name: str, obj: dict) -> None:
+        try:
+            with open(data_dir() / name, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        except Exception:
+            pass

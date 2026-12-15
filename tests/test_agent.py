@@ -1,0 +1,143 @@
+"""大脑主循环端到端（离线）：假截屏、假 UIA、假模型、记录型执行器。"""
+import threading
+import time
+
+from PIL import Image
+
+from freefall_win import agent as A
+from freefall_win import capture, uia, win32
+from freefall_win.config import Settings
+
+
+class FakeExec:
+    def __init__(self):
+        self.calls = []
+        self.mode = "drive"
+        self.held_keys = []
+        self.last_injected = 0.0
+        self.dry = False
+
+    def release_everything(self):
+        pass
+
+    def __getattr__(self, name):
+        def f(*a):
+            self.calls.append((name, *a))
+            return "ok"
+        return f
+
+
+class FakeProvider:
+    name = "fake"
+
+    def __init__(self, turns):
+        self.turns = turns
+        self.contexts = []
+
+    def warmup(self):
+        pass
+
+    def stream(self, system, messages, stop):
+        self.contexts.append(messages[-1].text)
+        t = len(self.contexts) - 1
+        for line in self.turns[min(t, len(self.turns) - 1)]:
+            yield line + "\n"
+
+
+def _setup(monkeypatch, settings, turns, confirm=lambda d, r: True):
+    mon = win32.Monitor(0, "D1", 100, 0, 2000, 1000, True)
+    monkeypatch.setattr(win32, "working_monitor", lambda: mon)
+    monkeypatch.setattr(win32, "foreground_window", lambda: 42)
+    monkeypatch.setattr(win32, "window_pid", lambda h: 1)
+    monkeypatch.setattr(win32, "active_app", lambda: ("notepad.exe", "无标题"))
+    monkeypatch.setattr(win32, "cursor_pos", lambda: (600, 500))
+    monkeypatch.setattr(capture, "capture", lambda m, e=1280: capture.Frame(Image.new("RGB", (1000, 500)), 100, 0, 2000, 1000))
+    monkeypatch.setattr(capture, "wait_settled", lambda *a, **k: 0.0)
+    els = [uia.Element(1, "button", "发送", (1100, 500, 100, 50)), uia.Element(2, "edit", "搜索框", (300, 100, 400, 40))]
+    monkeypatch.setattr(uia, "elements", lambda h, clip=None, timeout=1.5: els)
+    monkeypatch.setattr(uia, "element_at", lambda x, y: ("button", "搜索"))
+    monkeypatch.setattr(uia, "focused", lambda: ("edit", "", False))
+    pressed = []
+    monkeypatch.setattr(uia, "press", lambda el: pressed.append(el.id) or "invoke")
+    monkeypatch.setattr(uia, "focus", lambda el: None)
+    events = []
+    ag = A.Agent(settings, lambda k, d: events.append((k, d)), confirm)
+    ag.executor = FakeExec()
+    ag.provider = FakeProvider(turns)
+    ag._log = lambda *a: None
+    return ag, events, pressed
+
+
+def _run(ag, text):
+    assert ag.submit(text)
+    for _ in range(300):
+        if not ag.busy:
+            break
+        time.sleep(0.01)
+    assert not ag.busy
+
+
+def test_pixel_coords_and_done(monkeypatch):
+    s = Settings(provider="openai", coord_space="pixels", mode="drive")
+    ag, events, _ = _setup(monkeypatch, s, [["click 500 250", 'type "你好"', "press enter"], ['done "完成了"']])
+    _run(ag, "在搜索框输入你好")
+    calls = ag.executor.calls
+    assert calls[0] == ("click", 1100, 500, "left", 1)  # 截图 (500,250) -> 屏幕 100+1000, 500
+    assert calls[1] == ("type_text", "你好")
+    assert calls[2] == ("press", ["enter"])
+    assert ("done", {"text": "完成了"}) in events
+    # 上下文里有元素表与前台应用
+    ctx = ag.provider.contexts[0]
+    assert '#1 button "发送" @525,262' in ctx and "notepad.exe" in ctx
+
+
+def test_norm1000_space(monkeypatch):
+    s = Settings(provider="gemini", mode="drive")
+    ag, events, _ = _setup(monkeypatch, s, [["click 500 500", 'done "ok"']])
+    _run(ag, "点中间")
+    assert ag.executor.calls[0][:3] == ("click", 1100, 500)
+    assert "@525,525" in ag.provider.contexts[0]  # 元素坐标也换成 0-1000 网格
+
+
+def test_risky_element_confirm_declined(monkeypatch):
+    s = Settings(provider="openai", coord_space="pixels", mode="drive")
+    asked = []
+    ag, events, pressed = _setup(monkeypatch, s, [["press #1", "click 1 1"], ['done "好"']],
+                                 confirm=lambda d, r: asked.append((d, r)) or False)
+    _run(ag, "发送消息")
+    assert asked and "发送" in asked[0][0]
+    assert pressed == []                       # 被拒绝，没按
+    assert ag.executor.calls == []             # 本轮剩余命令被丢弃
+    assert "declined" in ag.provider.contexts[1]
+
+
+def test_element_press_and_instant(monkeypatch):
+    s = Settings(provider="openai", coord_space="pixels", mode="drive")
+    ag, events, pressed = _setup(monkeypatch, s, [["press #2", 'done "ok"']])
+    _run(ag, "点搜索框")
+    assert pressed == [2]
+    ag.provider.contexts.clear()
+    _run(ag, "向下滚动")
+    assert ag.provider.contexts == []          # 即时命令不调模型
+    assert ag.executor.calls[-1][0] == "scroll"
+
+
+def test_dangerous_text_denied(monkeypatch):
+    s = Settings(provider="openai", coord_space="pixels", mode="drive")
+    ag, events, _ = _setup(monkeypatch, s, [['type "format c: /q"'], ['done "停"']])
+    _run(ag, "清理磁盘")
+    assert ag.executor.calls == []
+    assert "refused" in ag.provider.contexts[1]
+
+
+def test_stop(monkeypatch):
+    s = Settings(provider="openai", coord_space="pixels", mode="drive")
+    ag, events, _ = _setup(monkeypatch, s, [["wait 5000", "click 1 1"]])
+    ag.submit("等一下")
+    time.sleep(0.2)
+    ag.cancel("测试停止")
+    for _ in range(200):
+        if not ag.busy:
+            break
+        time.sleep(0.01)
+    assert not ag.busy and ag.executor.calls == [("release_everything",)] * len(ag.executor.calls)

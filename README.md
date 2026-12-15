@@ -1,0 +1,126 @@
+# Freefall for Windows
+
+**说话，它就动手。** 一个 Windows 上的开源语音 + 屏幕智能体，复刻并扩展了 OpenAI Skydive / [freefall](https://github.com/walidboulanouar/freefall)（macOS）的核心体验：
+按住热键说一句话，它看着你的屏幕，规划点击和按键，替你操作电脑。
+
+可由 **OpenAI、Meta Muse、Google Gemini、Anthropic Claude、OpenRouter、通义千问、豆包、Ollama / LM Studio 本地模型、任意自定义 API** 驱动。
+
+```mermaid
+flowchart LR
+    V["按住 Ctrl+Win 说话"] --> STT["语音识别"]
+    STT --> I{"即时命令?"}
+    I -->|"是：≈1ms，无需模型"| G
+    I -->|否| P["规划模型（流式）"]
+    S["截屏 + UIA 元素表（并行/预取）"] --> P
+    P -->|"每写完一行立刻"| G["安全门"]
+    G --> E["执行器 SendInput / UIA"]
+    E --> W["你的电脑"]
+    W -->|"画面稳定后"| S
+    U["Esc 连按两次 / 你动鼠标"] -.->|"急停 / 接管"| E
+```
+
+## 快速开始
+
+需要 Windows 10 2004+ / Windows 11、Python 3.11+。
+
+```powershell
+.\install.bat          # 创建 .venv 并安装依赖（一次）
+.\Freefall.bat         # 启动（托盘图标出现在右下角）
+```
+
+首次启动会打开设置：选模型提供方、粘贴 API Key（保存在 **Windows 凭据管理器**，不写入任何文件），保存即可。
+没有 Key？选 **演示（无需 Key）**，它会打开记事本写一句问候。
+
+| 操作 | 方式 |
+|---|---|
+| 说话下指令 | **按住 `Ctrl+Win`** 说话，松开即执行（Win 键被吞掉，不会弹开始菜单） |
+| 打字下指令 | `Ctrl+Shift+Space` 呼出输入框，或单击托盘图标 |
+| 急停 | **`Esc` 连按两次**（1 秒内），松开所有按住的键 |
+| 打断播报 | 单按 `Esc`，或再次按住说话 |
+| 接管 | 驾驶模式下你一动鼠标/键盘，它立刻停手 |
+
+## 功能
+
+- **任意模型**：三种协议覆盖几乎所有模型——OpenAI 兼容 Chat Completions、Anthropic Messages、Gemini。全部流式、零 SDK、长连接复用。不支持的可选参数（如 `temperature`、`reasoning_effort`）被服务端拒绝时自动降级重试。
+- **坐标系自适应**：Gemini / Qwen3-VL 用它们训练时习惯的 0-1000 网格，其它模型用截图像素。
+- **UI Automation 元素表**：每轮列出前台应用的可交互元素 `#N`，模型可以 `press #12`、`type #3 "..."`，直接调用控件的 Invoke/Toggle/Select/Value 模式，不靠猜像素；执行前会复核元素是否变化。
+- **四种模式**：演练（只规划不点击）/ 后台（元素命令走 UIA，像素操作后指针归位）/ 驾驶（真鼠标真键盘）/ 引导（只讲解、指向、画圈画箭头，绝不操作）。
+- **伴随光标**：每块屏幕一个透明、鼠标穿透、置顶的覆盖层，光标会飞到要操作的位置并拖尾；聆听时光环随音量起伏、思考时流光、暂停琥珀色、出错抖动、完成绿色落地。覆盖层通过 `WDA_EXCLUDEFROMCAPTURE` **不会出现在发给模型的截图里**。
+- **即时命令（中英文）**：“打开记事本”“向下滚动 5”“下一个标签”“复制”“刷新”“按 ctrl+t”“输入 你好”“双击”“再来一次”……约 1 毫秒，不调模型。
+- **语音**：识别支持 OpenAI / Groq Whisper / Gemini / 自定义兼容接口 / 本地 faster-whisper（离线）；回复用 Windows 系统语音离线朗读（中文自动选中文音色）。
+- **安全门**：危险命令文本（`format c:`、`del /s`、`Remove-Item`、`rm -rf`、`iex`…）硬拒绝；点击目标经 UIA 读出真实控件名，是“发送/删除/支付/购买/提交”就弹确认胶囊；向密码框输入、Shift+Delete、会触发回车的多行文本都要确认。
+- **耗时日志**：每轮的截屏、元素采集、首条命令、执行、总耗时写入本机 `%APPDATA%\FreefallWin\runs.jsonl`；任务历史在 `history.jsonl`。
+
+## 为什么快
+
+1. **命令逐行执行**：模型还在写第二行，第一行已经点下去了。
+2. **预取**：你按住说话的那一刻，就开始截屏、读元素、预热模型 TLS 连接；松手后直接开跑。
+3. **并行观察**：截屏（mss/GDI，~20ms）与 UIA 一次跨进程 `FindAllBuildCache` 并行。
+4. **画面稳定门**：动作后以 50ms 间隔比较 1/64 采样缩略图，屏幕一停就进入下一轮，而不是死等固定时长。
+5. **只给最新一轮带图**：历史轮次只保留文本，控制延迟和费用。
+6. **即时命令**：常见操作根本不走模型。
+
+## 模型提供方
+
+| 提供方 | 默认模型 | Key 环境变量（可替代设置里填写） |
+|---|---|---|
+| OpenAI | `gpt-6-luna` | `OPENAI_API_KEY` |
+| Meta Muse | `muse-spark-1.3`（`https://api.meta.ai/v1`） | `MODEL_API_KEY` |
+| Google Gemini | `gemini-3.5-flash` | `GEMINI_API_KEY` |
+| Anthropic | `claude-haiku-5.5` | `ANTHROPIC_API_KEY` |
+| OpenRouter | `anthropic/claude-haiku-5.5` | `OPENROUTER_API_KEY` |
+| 通义千问 | `qwen3-vl-plus` | `DASHSCOPE_API_KEY` |
+| 豆包（火山方舟） | `doubao-seed-1-6-vision-250815` | `ARK_API_KEY` |
+| Ollama / LM Studio | 本地视觉模型 | 无需 |
+| 自定义 API | 任意（选协议：OpenAI 兼容 / Anthropic / Gemini） | `FREEFALL_API_KEY` |
+
+模型名可以在设置里直接改成任何名字。规划模型需要**支持图片输入**。
+
+## 命令语法（模型输出）
+
+```
+move X Y            click X Y [left|right|middle] [xN]     double X Y
+drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
+press KEY[+KEY]     hold KEY | release KEY                  wait MS
+hold mouse [btn]    release mouse                           open "记事本 / Downloads / https://..."
+press #N            type #N "text"      focus #N             (UIA 元素)
+inspect X Y W H     say "回复"          note "..."           done "总结"
+point X Y "label" | point #N "label"   circle X Y R   arrow X1 Y1 X2 Y2   highlight X Y W H   clear
+```
+
+## 命令行
+
+```powershell
+.venv\Scripts\python -m freefall_win run "打开记事本写一首关于秋天的诗"           # 演练，不动电脑
+.venv\Scripts\python -m freefall_win run "打开记事本写一首关于秋天的诗" --live    # 真执行（会先确认）
+.venv\Scripts\python -m freefall_win run "..." --provider gemini --model gemini-3.5-flash --live
+.venv\Scripts\python -m freefall_win doctor     # 自检：显示器、截屏、无障碍、麦克风、Key、模型连通
+.venv\Scripts\python -m freefall_win elements   # 3 秒后列出前台窗口的 UIA 元素
+```
+
+## 什么会离开你的电脑
+
+工作时：当前屏幕截图、你的指令、前台应用的界面文字（无障碍信息，**从不读取密码框**）发给你选择的模型；按住说话时的录音发给语音识别服务。没有遥测。想全部留在本机：Ollama / LM Studio + 本地 faster-whisper（`pip install faster-whisper`）。
+
+## 打包成单个 exe
+
+```powershell
+.\build.bat     # PyInstaller -> dist\Freefall\Freefall.exe
+```
+
+## 与 macOS 版的对应
+
+| freefall (macOS) | Freefall for Windows |
+|---|---|
+| ScreenCaptureKit | mss (GDI BitBlt) + 画面稳定门 |
+| Accessibility (AX) | UI Automation（缓存批量查询） |
+| CGEvent | SendInput（Unicode 直接输入，中文无需输入法） |
+| 菜单栏 + ⌃Space | 托盘 + 按住 Ctrl+Win |
+| Keychain | Windows 凭据管理器 |
+| macOS 语音 | SAPI 系统语音 |
+
+未包含：macOS 版的 Live 实时语音模式（预览功能）、MCP 服务器与 Dexter 指针通道。
+
+## 许可
+
+MIT

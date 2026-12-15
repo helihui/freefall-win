@@ -1,0 +1,262 @@
+"""命令行语法：模型每写完一行，就解析并立即执行。
+
+    move X Y                  click X Y [left|right|middle] [xN]     double X Y
+    drag X1 Y1 X2 Y2          scroll X Y DX DY                        type "text"
+    press KEY[+KEY]           hold KEY | release KEY|all              wait MS
+    hold mouse [btn]          release mouse
+    press #N | type #N "text" | focus #N                              （UIA 元素）
+    open "记事本"             open "https://..."  open "Downloads"
+    inspect X Y W H           say "..."   note "..."   done "..."
+    point X Y ["label"] | point #N ["label"]                         （引导模式）
+    circle X Y R   arrow X1 Y1 X2 Y2   highlight X Y W H   clear      （覆盖层画笔）
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from .keys import normalize, parse_combo
+
+MAX_TYPE_CHARS = 4000
+MAX_WAIT_MS = 10000
+
+# 会改变电脑状态的动作（引导模式全部拒绝）
+ACTING = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
+          "el_press", "el_type", "el_focus", "open"}
+INK = {"point", "el_point", "circle", "arrow", "highlight", "clear"}
+
+
+class ParseError(ValueError):
+    pass
+
+
+@dataclass
+class Command:
+    verb: str
+    args: dict = field(default_factory=dict)
+    raw: str = ""
+
+    def __str__(self) -> str:
+        return self.raw
+
+
+def tokenize(line: str) -> list[str]:
+    """空白分词；双引号字符串支持 \\" \\n \\t \\\\ 转义；中文引号也接受。"""
+    line = line.replace("“", '"').replace("”", '"')
+    out: list[str] = []
+    i, n = 0, len(line)
+    while i < n:
+        c = line[i]
+        if c.isspace():
+            i += 1
+            continue
+        if c == '"':
+            i += 1
+            buf = []
+            while i < n and line[i] != '"':
+                if line[i] == "\\" and i + 1 < n:
+                    nx = line[i + 1]
+                    buf.append({"n": "\n", "t": "\t", '"': '"', "\\": "\\"}.get(nx, "\\" + nx))
+                    i += 2
+                    continue
+                buf.append(line[i])
+                i += 1
+            i += 1  # 跳过结尾引号（缺失也容忍）
+            out.append("\x00" + "".join(buf))  # \x00 标记“这是字符串”
+            continue
+        j = i
+        while j < n and not line[j].isspace() and line[j] != '"':
+            j += 1
+        out.append(line[i:j])
+        i = j
+    return out
+
+
+def _s(tok: str) -> str:
+    return tok[1:] if tok.startswith("\x00") else tok
+
+
+def _num(tok: str) -> float:
+    try:
+        v = float(_s(tok).rstrip(","))
+    except ValueError:
+        raise ParseError(f"不是数字: {tok!r}")
+    if v != v or abs(v) > 1e6:
+        raise ParseError(f"数字越界: {tok!r}")
+    return v
+
+
+def _nums(toks: list[str], k: int) -> list[float]:
+    if len(toks) < k:
+        raise ParseError(f"需要 {k} 个数字")
+    return [_num(t) for t in toks[:k]]
+
+
+def _text(toks: list[str]) -> str:
+    if not toks:
+        raise ParseError("缺少文本")
+    if toks[0].startswith("\x00"):
+        return _s(toks[0])
+    return " ".join(_s(t) for t in toks)  # 容忍没加引号
+
+
+def _elem(tok: str) -> int | None:
+    m = re.fullmatch(r"#(\d{1,4})", _s(tok))
+    return int(m.group(1)) if m else None
+
+
+_PREFIX = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+|`+)")
+
+
+def clean_line(line: str) -> str:
+    s = _PREFIX.sub("", line.strip())
+    return s.strip().strip("`").strip()
+
+
+def parse(line: str) -> Command | None:
+    """解析一行。空行、代码围栏返回 None；无法识别抛 ParseError。"""
+    raw = clean_line(line)
+    if not raw or raw.startswith("```") or raw.startswith("#") and not raw[1:2].isdigit():
+        return None
+    toks = tokenize(raw)
+    if not toks:
+        return None
+    verb = _s(toks[0]).lower().rstrip(":")
+    rest = toks[1:]
+    a: dict = {}
+
+    if verb == "move":
+        a["x"], a["y"] = _nums(rest, 2)
+    elif verb in ("click", "tap"):
+        verb = "click"
+        if rest and _elem(rest[0]) is not None:
+            return Command("el_press", {"id": _elem(rest[0])}, raw)
+        a["x"], a["y"] = _nums(rest, 2)
+        a["button"], a["count"] = "left", 1
+        for t in rest[2:]:
+            t = _s(t).lower()
+            if t in ("left", "right", "middle"):
+                a["button"] = t
+            elif re.fullmatch(r"x\d", t):
+                a["count"] = max(1, min(3, int(t[1:])))
+    elif verb in ("double", "doubleclick", "double_click"):
+        verb = "double"
+        a["x"], a["y"] = _nums(rest, 2)
+    elif verb in ("right", "rightclick", "right_click"):
+        verb = "click"
+        a["x"], a["y"] = _nums(rest, 2)
+        a["button"], a["count"] = "right", 1
+    elif verb == "drag":
+        a["x1"], a["y1"], a["x2"], a["y2"] = _nums(rest, 4)
+    elif verb == "scroll":
+        a["x"], a["y"], a["dx"], a["dy"] = _nums(rest, 4)
+    elif verb == "type":
+        if rest and _elem(rest[0]) is not None:
+            text = _text(rest[1:])
+            if len(text) > MAX_TYPE_CHARS:
+                raise ParseError("文本过长")
+            return Command("el_type", {"id": _elem(rest[0]), "text": text}, raw)
+        a["text"] = _text(rest)
+        if len(a["text"]) > MAX_TYPE_CHARS:
+            raise ParseError("文本过长")
+    elif verb in ("press", "key", "hotkey"):
+        verb = "press"
+        if rest and _elem(rest[0]) is not None:
+            return Command("el_press", {"id": _elem(rest[0])}, raw)
+        combo = parse_combo("".join(_s(t) for t in rest))
+        if not combo:
+            raise ParseError(f"未知按键: {' '.join(_s(t) for t in rest)}")
+        a["keys"] = combo
+    elif verb == "focus":
+        if not rest or _elem(rest[0]) is None:
+            raise ParseError("focus 需要 #N")
+        return Command("el_focus", {"id": _elem(rest[0])}, raw)
+    elif verb in ("hold", "release"):
+        if not rest:
+            raise ParseError(f"{verb} 需要按键")
+        k = _s(rest[0]).lower()
+        if k == "mouse":
+            a["key"] = "mouse"
+            a["button"] = _s(rest[1]).lower() if len(rest) > 1 else "left"
+        elif verb == "release" and k == "all":
+            a["key"] = "all"
+        else:
+            nk = normalize(k)
+            if nk is None:
+                raise ParseError(f"未知按键: {k}")
+            a["key"] = nk
+    elif verb in ("wait", "sleep"):
+        verb = "wait"
+        a["ms"] = max(0, min(MAX_WAIT_MS, int(_nums(rest, 1)[0])))
+    elif verb == "open":
+        a["target"] = _text(rest)
+    elif verb in ("inspect", "zoom", "highlight"):
+        verb = "highlight" if verb == "highlight" else "inspect"
+        a["x"], a["y"], a["w"], a["h"] = _nums(rest, 4)
+    elif verb in ("say", "note", "done"):
+        a["text"] = _text(rest) if rest else ""
+    elif verb == "point":
+        if rest and _elem(rest[0]) is not None:
+            a["id"] = _elem(rest[0])
+            a["label"] = _text(rest[1:]) if len(rest) > 1 else ""
+            return Command("el_point", a, raw)
+        a["x"], a["y"] = _nums(rest, 2)
+        a["label"] = _text(rest[2:]) if len(rest) > 2 else ""
+    elif verb == "circle":
+        a["x"], a["y"], a["r"] = _nums(rest, 3)
+    elif verb == "arrow":
+        a["x1"], a["y1"], a["x2"], a["y2"] = _nums(rest, 4)
+    elif verb == "clear":
+        pass
+    else:
+        raise ParseError(f"未知命令: {verb}")
+    return Command(verb, a, raw)
+
+
+def quote(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def describe(cmd: Command, elements: dict | None = None) -> str:
+    """给人看的一句话描述（中文）。"""
+    v, a = cmd.verb, cmd.args
+    el = (elements or {}).get(a.get("id")) if "id" in a else None
+    name = f"「{el.name}」" if el is not None and el.name else (f"#{a.get('id')}" if "id" in a else "")
+    if v == "click":
+        return {"left": "点击", "right": "右键点击", "middle": "中键点击"}[a["button"]] + (f" ×{a['count']}" if a["count"] > 1 else "")
+    if v == "double":
+        return "双击"
+    if v == "move":
+        return "移动指针"
+    if v == "drag":
+        return "拖拽"
+    if v == "scroll":
+        return "向下滚动" if a["dy"] > 0 else "向上滚动" if a["dy"] < 0 else "横向滚动"
+    if v == "type":
+        t = a["text"]
+        return f"输入「{t[:24]}{'…' if len(t) > 24 else ''}」"
+    if v == "press":
+        return "按下 " + "+".join(k.capitalize() for k in a["keys"])
+    if v == "el_press":
+        return f"按下 {name}"
+    if v == "el_type":
+        return f"在 {name} 输入「{a['text'][:20]}」"
+    if v == "el_focus":
+        return f"聚焦 {name}"
+    if v == "open":
+        return f"打开「{a['target']}」"
+    if v == "wait":
+        return f"等待 {a['ms']}ms"
+    if v == "hold":
+        return f"按住 {a['key']}"
+    if v == "release":
+        return f"松开 {a['key']}"
+    if v == "say":
+        return a["text"]
+    if v == "done":
+        return "完成：" + a["text"]
+    if v == "inspect":
+        return "放大查看区域"
+    if v in ("point", "el_point"):
+        return f"指向 {a.get('label') or name}"
+    return cmd.raw

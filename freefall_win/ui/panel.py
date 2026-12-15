@@ -1,0 +1,249 @@
+"""面板（输入框 + 模式 + 步骤列表）与确认胶囊。"""
+from __future__ import annotations
+
+import json
+import time
+
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
+
+from .. import win32
+from ..config import MODES, Settings, data_dir
+
+MODE_LABELS = [("dry-run", "演练"), ("background", "后台"), ("drive", "驾驶"), ("guide", "引导")]
+ICONS = {"run": "◌", "ok": "✓", "failed": "✕", "denied": "⊘", "say": "💬", "info": "·"}
+
+
+class Panel(QWidget):
+    submitted = Signal(str)
+    stop_clicked = Signal()
+    mode_changed = Signal(str)
+    settings_clicked = Signal()
+    mic_clicked = Signal()
+
+    def __init__(self, settings: Settings):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.s = settings
+        self.prev_hwnd = 0
+        self.setFixedWidth(420)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 14, 14, 14)
+        card = QFrame(objectName="Panel")
+        sh = QGraphicsDropShadowEffect(blurRadius=30, offset=QPoint(0, 8), color=QColor(0, 0, 0, 150))
+        card.setGraphicsEffect(sh)
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        self.title = QLabel("Freefall", objectName="Title")
+        self.status = QLabel("", objectName="Muted")
+        gear = QPushButton("⚙", objectName="Icon", toolTip="设置")
+        gear.clicked.connect(self.settings_clicked)
+        close = QPushButton("✕", objectName="Icon", toolTip="收起 (Esc)")
+        close.clicked.connect(self.hide)
+        head.addWidget(self.title)
+        head.addSpacing(6)
+        head.addWidget(self.status, 1)
+        head.addWidget(gear)
+        head.addWidget(close)
+        lay.addLayout(head)
+
+        row = QHBoxLayout()
+        self.ask = QLineEdit(objectName="Ask", placeholderText="让 Freefall 帮你做点什么…")
+        self.ask.returnPressed.connect(self._submit)
+        self.mic = QPushButton("🎙", objectName="Icon", toolTip="按住热键说话更方便")
+        self.mic.clicked.connect(self.mic_clicked)
+        row.addWidget(self.ask, 1)
+        row.addWidget(self.mic)
+        lay.addLayout(row)
+        self.hint = QLabel("", objectName="Muted")
+        self.hint.setWordWrap(True)
+        lay.addWidget(self.hint)
+
+        seg = QFrame(objectName="SegBox")
+        sl = QHBoxLayout(seg)
+        sl.setContentsMargins(3, 3, 3, 3)
+        sl.setSpacing(2)
+        self.group = QButtonGroup(self)
+        self.mode_buttons = {}
+        for key, label in MODE_LABELS:
+            b = QPushButton(label, objectName="Seg", checkable=True, toolTip=MODES[key])
+            b.clicked.connect(lambda _=False, k=key: self.mode_changed.emit(k))
+            self.group.addButton(b)
+            sl.addWidget(b)
+            self.mode_buttons[key] = b
+        lay.addWidget(seg)
+
+        trow = QHBoxLayout()
+        self.task = QLabel("最近的任务", objectName="Task")
+        self.task.setWordWrap(True)
+        self.stop = QPushButton("停止", objectName="Danger")
+        self.stop.clicked.connect(self.stop_clicked)
+        self.stop.hide()
+        trow.addWidget(self.task, 1)
+        trow.addWidget(self.stop)
+        lay.addLayout(trow)
+        self.steps = QListWidget()
+        self.steps.setMinimumHeight(170)
+        self.steps.setWordWrap(True)
+        lay.addWidget(self.steps)
+        self.timing = QLabel("", objectName="Muted")
+        lay.addWidget(self.timing)
+
+        QShortcut(QKeySequence("Escape"), self, activated=self.hide)
+        self.apply_settings(settings)
+        self.show_history()
+
+    # ------------------------------------------------------------
+    def apply_settings(self, s: Settings):
+        self.s = s
+        for k, b in self.mode_buttons.items():
+            b.setChecked(k == s.mode)
+        hk = s.ptt_hotkey.replace("+", "+").title()
+        self.hint.setText(f"按住 {hk} 说话 · {s.bar_hotkey.title()} 打开此框 · Esc 连按两次急停")
+        self.status.setText(f"屏幕 → {s.preset.label}" + (f" · {s.effective_model()}" if s.provider != "demo" else ""))
+
+    def _submit(self):
+        t = self.ask.text().strip()
+        if t:
+            self.ask.clear()
+            self.hide()
+            if self.prev_hwnd:
+                win32.bring_to_front(self.prev_hwnd)
+            QTimer.singleShot(120, lambda: self.submitted.emit(t))
+
+    def toggle(self, near_tray: bool = True):
+        if self.isVisible():
+            self.hide()
+            return
+        self.popup(near_tray)
+
+    def popup(self, near_tray: bool = True):
+        fg = win32.foreground_window()
+        if fg and fg != int(self.winId()):
+            self.prev_hwnd = fg
+        self.adjustSize()
+        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        g = scr.availableGeometry()
+        if near_tray:
+            x, y = g.right() - self.width() - 8, g.bottom() - self.height() - 8
+        else:
+            x, y = g.center().x() - self.width() // 2, g.top() + int(g.height() * 0.18)
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.ask.setFocus()
+
+    # ------------------------------------------------------------ 任务展示
+    def start_task(self, text: str):
+        self.task.setText(text)
+        self.steps.clear()
+        self.timing.setText("")
+        self.stop.show()
+
+    def add_line(self, text: str, status: str = "info") -> QListWidgetItem:
+        it = QListWidgetItem(f"{ICONS.get(status, '·')}  {text}")
+        color = {"ok": "#86efac", "failed": "#fca5a5", "denied": "#fcd34d", "say": "#a5f3fc", "run": "#e4e4e7"}.get(status, "#a1a1aa")
+        it.setForeground(QColor(color))
+        self.steps.addItem(it)
+        self.steps.scrollToBottom()
+        return it
+
+    def step(self, data: dict):
+        st = data.get("status", "run")
+        text = data.get("text", "")
+        last = self.steps.item(self.steps.count() - 1) if self.steps.count() else None
+        if last is not None and last.data(Qt.UserRole) == data.get("raw") and st != "run":
+            reason = data.get("reason")
+            last.setText(f"{ICONS.get(st, '·')}  {text}" + (f"（{reason}）" if reason else ""))
+            last.setForeground(QColor({"ok": "#86efac", "failed": "#fca5a5", "denied": "#fcd34d"}.get(st, "#e4e4e7")))
+            return
+        it = self.add_line(text + (f"（{data['reason']}）" if data.get("reason") else ""), st)
+        it.setData(Qt.UserRole, data.get("raw"))
+
+    def finish(self, ok: bool, summary: str):
+        self.stop.hide()
+        if summary:
+            self.add_line(summary, "ok" if ok else "failed")
+
+    def show_history(self):
+        self.steps.clear()
+        f = data_dir() / "history.jsonl"
+        if not f.exists():
+            self.add_line("还没有任务。试试说：“打开记事本写一首关于秋天的诗”")
+            return
+        try:
+            rows = [json.loads(x) for x in f.read_text("utf-8").splitlines()[-8:]]
+        except Exception:
+            rows = []
+        for r in reversed(rows):
+            ts = time.strftime("%m-%d %H:%M", time.localtime(r.get("t", 0)))
+            self.add_line(f"{ts}  {r.get('task', '')} — {r.get('summary', '')[:40]}", "ok" if r.get("ok") else "failed")
+
+
+class ConfirmPill(QWidget):
+    """“按下「发送」？ 30 秒” —— 允许 / 取消。点击不抢焦点。"""
+    answered = Signal(bool)
+
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        card = QFrame(objectName="Panel")
+        card.setStyleSheet("#Panel { border: 1px solid #f59e0b; }")
+        outer.addWidget(card)
+        lay = QHBoxLayout(card)
+        lay.setContentsMargins(14, 10, 10, 10)
+        self.text = QLabel()
+        self.text.setStyleSheet("font-size: 13px; font-weight: 600;")
+        self.count = QLabel(objectName="Muted")
+        no = QPushButton("取消")
+        yes = QPushButton("允许", objectName="Primary")
+        no.clicked.connect(lambda: self._answer(False))
+        yes.clicked.connect(lambda: self._answer(True))
+        lay.addWidget(QLabel("⚠"))
+        lay.addWidget(self.text, 1)
+        lay.addWidget(self.count)
+        lay.addWidget(no)
+        lay.addWidget(yes)
+        self.timer = QTimer(self, interval=1000, timeout=self._tick)
+        self.left = 0
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        win32.set_no_activate(int(self.winId()))
+        win32.exclude_from_capture(int(self.winId()))
+
+    def ask(self, desc: str, reason: str, seconds: int = 30):
+        self.text.setText(f"{desc}？  <span style='color:#a1a1aa;font-weight:400'>{reason}</span>")
+        self.left = seconds
+        self.count.setText(f"{self.left}s")
+        self.adjustSize()
+        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        g = scr.availableGeometry()
+        self.move(g.center().x() - self.width() // 2, g.top() + 40)
+        self.show()
+        self.raise_()
+        self.timer.start()
+
+    def _tick(self):
+        self.left -= 1
+        self.count.setText(f"{self.left}s")
+        if self.left <= 0:
+            self._answer(False)
+
+    def _answer(self, ok: bool):
+        if not self.isVisible():
+            return
+        self.timer.stop()
+        self.hide()
+        self.answered.emit(ok)

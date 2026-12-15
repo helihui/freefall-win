@@ -1,0 +1,276 @@
+"""应用主控：托盘 + 面板 + 覆盖层 + 全局热键 + 语音 + 大脑，全部连起来。"""
+from __future__ import annotations
+
+import ctypes
+import sys
+import threading
+import time
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from .. import APP_NAME, executor, uia, win32
+from ..agent import Agent
+from ..config import MODES, Settings
+from ..hooks import Hooks
+from ..voice import Recorder, Speaker, STTError, transcribe
+from . import theme
+from .overlay import Overlay
+from .panel import ConfirmPill, Panel
+from .settings_dialog import SettingsDialog
+
+
+class Bridge(QObject):
+    """跨线程信号（钩子线程、大脑线程 -> Qt 主线程）。"""
+    event = Signal(str, dict)
+    ptt_down = Signal()
+    ptt_up = Signal()
+    bar = Signal()
+    kill = Signal()
+    escape = Signal()
+    confirm_req = Signal(str, str)
+    transcript = Signal(str, str)  # text, error
+
+
+class FreefallApp:
+    def __init__(self, app: QApplication):
+        self.app = app
+        self.s = Settings.load()
+        self.b = Bridge()
+        self.overlay = Overlay()
+        self.recorder = Recorder()
+        self.overlay.level_fn = lambda: self.recorder.level
+        self.speaker = Speaker()
+        self.speaker.enabled = self.s.tts
+        self.speaker.voice_pref = self.s.tts_voice
+        self.panel = Panel(self.s)
+        self.pill = ConfirmPill()
+        self.agent = Agent(self.s, self.b.event.emit, self._confirm_blocking)
+        self._confirm_ev = threading.Event()
+        self._confirm_ok = False
+        self.ptt_pointer: tuple[int, int] | None = None
+        self.ptt_t = 0.0
+        self.idle_clear = QTimer(singleShot=True, interval=25000, timeout=self.overlay.clear_inks)
+
+        # 信号连接
+        self.b.event.connect(self._on_event)
+        self.b.ptt_down.connect(self._ptt_down)
+        self.b.ptt_up.connect(self._ptt_up)
+        self.b.bar.connect(lambda: self.panel.toggle(near_tray=False))
+        self.b.kill.connect(self._kill)
+        self.b.escape.connect(self.speaker.stop)
+        self.b.confirm_req.connect(self.pill.ask)
+        self.b.transcript.connect(self._on_transcript)
+        self.pill.answered.connect(self._confirm_answer)
+        self.panel.submitted.connect(self.submit)
+        self.panel.stop_clicked.connect(lambda: self.agent.cancel("已停止"))
+        self.panel.mode_changed.connect(self.set_mode)
+        self.panel.settings_clicked.connect(self.open_settings)
+        self.panel.mic_clicked.connect(lambda: self.overlay.set_state("listening", f"按住 {self.s.ptt_hotkey} 说话", hold=2.5))
+
+        self.hooks = Hooks(self.s.ptt_hotkey, self.s.bar_hotkey,
+                           on_ptt_down=self.b.ptt_down.emit, on_ptt_up=self.b.ptt_up.emit,
+                           on_bar=self.b.bar.emit, on_kill=self.b.kill.emit,
+                           on_user_input=self.agent.user_input, on_escape=self.b.escape.emit)
+        self.hooks.start()
+
+        self._tray()
+        threading.Thread(target=self._warm, daemon=True).start()
+        if not self.s.disclosure_accepted:
+            QTimer.singleShot(300, self.open_settings)
+        else:
+            self.overlay.set_state("done", f"Freefall 已就绪 · 按住 {self.s.ptt_hotkey} 说话", hold=2.8)
+
+    def _warm(self):
+        uia.warmup()
+        executor.start_apps()
+
+    # ------------------------------------------------------------ 托盘
+    def _tray(self):
+        self.tray = QSystemTrayIcon(theme.app_icon(), self.app)
+        self.tray.setToolTip(f"{APP_NAME} — 说话，它就动手")
+        menu = QMenu()
+        menu.addAction("打开面板", lambda: self.panel.popup(True))
+        mm = menu.addMenu("模式")
+        self.mode_group = QActionGroup(mm)
+        self.mode_actions = {}
+        for k, lbl in MODES.items():
+            a = QAction(lbl, mm, checkable=True, checked=k == self.s.mode)
+            a.triggered.connect(lambda _=False, key=k: self.set_mode(key))
+            self.mode_group.addAction(a)
+            mm.addAction(a)
+            self.mode_actions[k] = a
+        menu.addAction("设置…", self.open_settings)
+        menu.addAction("停止当前任务", lambda: self.agent.cancel("已停止"))
+        menu.addSeparator()
+        menu.addAction("退出", self.quit)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(lambda r: self.panel.toggle(True) if r == QSystemTrayIcon.Trigger else None)
+        self.tray.show()
+        self._menu = menu
+
+    def set_mode(self, mode: str):
+        if self.agent.busy:
+            self.overlay.set_state("error", "任务进行中，结束后再切换模式", hold=2)
+            self.panel.apply_settings(self.s)
+            return
+        self.s.mode = mode
+        self.s.save()
+        self.agent.reload(self.s)
+        self.panel.apply_settings(self.s)
+        for k, a in self.mode_actions.items():
+            a.setChecked(k == mode)
+
+    def open_settings(self):
+        dlg = SettingsDialog(self.s)
+        dlg.saved.connect(self._apply_settings)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        self._dlg = dlg
+
+    def _apply_settings(self, s: Settings):
+        self.s = s
+        self.agent.reload(s)
+        self.panel.apply_settings(s)
+        self.hooks.set_hotkeys(s.ptt_hotkey, s.bar_hotkey)
+        self.speaker.enabled = s.tts
+        self.speaker.voice_pref = s.tts_voice
+        for k, a in self.mode_actions.items():
+            a.setChecked(k == s.mode)
+        self.overlay.set_state("done", f"设置已保存 · {s.preset.label}", hold=2)
+
+    def quit(self):
+        self.agent.cancel("退出")
+        self.hooks.stop()
+        self.tray.hide()
+        self.app.quit()
+
+    # ------------------------------------------------------------ 语音
+    def _ptt_down(self):
+        self.speaker.stop()
+        if self.agent.busy:
+            self.agent.cancel("你按下了说话键，已停止当前任务")
+        self.ptt_pointer = win32.cursor_pos()
+        self.ptt_t = time.monotonic()
+        if not self.recorder.start():
+            self.overlay.set_state("error", self.recorder.error, hold=3)
+            return
+        self.overlay.clear_inks()
+        self.overlay.set_state("listening", "正在听…")
+        self.agent.prefetch()
+
+    def _ptt_up(self):
+        pcm = self.recorder.stop()
+        if time.monotonic() - self.ptt_t < 0.3:
+            self.overlay.set_state("idle")
+            return
+        self.overlay.set_state("thinking", "识别中…")
+        s = self.s
+
+        def run():
+            try:
+                text = transcribe(pcm, s)
+                self.b.transcript.emit(text, "")
+            except STTError as e:
+                self.b.transcript.emit("", str(e))
+            except Exception as e:  # noqa: BLE001
+                self.b.transcript.emit("", f"语音识别出错：{e}")
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_transcript(self, text: str, err: str):
+        if err:
+            self.overlay.set_state("error", err, hold=4)
+            return
+        if not text:
+            self.overlay.set_state("paused", "没听清，再说一次？", hold=1.5)
+            return
+        self.submit(text, self.ptt_pointer)
+
+    def submit(self, text: str, pointer=None):
+        if self.agent.busy:
+            self.overlay.set_state("error", "正在执行上一个任务（Esc 连按两次停止）", hold=2.5)
+            return
+        self.idle_clear.stop()
+        self.overlay.clear_inks()
+        self.panel.start_task(text)
+        self.overlay.set_state("thinking", f"“{text}”")
+        self.agent.submit(text, pointer)
+
+    def _kill(self):
+        self.speaker.stop()
+        if self.pill.isVisible():
+            self.pill._answer(False)
+        if self.agent.busy:
+            self.agent.cancel("Esc×2：已全部停止")
+        else:
+            self.overlay.set_state("idle")
+
+    # ------------------------------------------------------------ 确认
+    def _confirm_blocking(self, desc: str, reason: str) -> bool:
+        """大脑线程里调用，阻塞等待你点“允许/取消”。"""
+        self._confirm_ev.clear()
+        self._confirm_ok = False
+        self.b.confirm_req.emit(desc, reason)
+        while not self._confirm_ev.wait(0.1):
+            if self.agent.stop.is_set():
+                return False
+        return self._confirm_ok
+
+    def _confirm_answer(self, ok: bool):
+        self._confirm_ok = ok
+        self._confirm_ev.set()
+
+    # ------------------------------------------------------------ 大脑事件
+    def _on_event(self, kind: str, d: dict):
+        ov, panel = self.overlay, self.panel
+        if kind == "state":
+            ov.set_state(d["state"], d.get("text"))
+        elif kind == "target":
+            ov.fly_to(d["x"], d["y"], d.get("label", ""))
+        elif kind == "step":
+            panel.step(d)
+        elif kind == "say":
+            ov.set_state(ov.m.state if ov.m.state != "idle" else "working", d["text"])
+            panel.add_line(d["text"], "say")
+            self.speaker.say(d["text"])
+        elif kind == "ink":
+            ov.ink(d)
+        elif kind == "timing":
+            panel.timing.setText(f"第 {d['turn']} 轮 · 首条命令 {d['first_line_ms']:.0f}ms · 本轮 {d['turn_ms']:.0f}ms"
+                                 f" · 元素 {d['elements']}")
+        elif kind == "done":
+            ov.set_state("done", d["text"], hold=3.0)
+            panel.add_line(d["text"], "ok")
+        elif kind == "error":
+            ov.set_state("error", d["text"], hold=5.0)
+            panel.add_line(d["text"], "failed")
+        elif kind == "stopped":
+            ov.set_state("paused", d.get("reason", "已停止"), hold=2.5)
+            if self.pill.isVisible():
+                self.pill._answer(False)
+        elif kind == "idle":
+            panel.finish(d.get("ok", False), "")
+            if ov.m.state not in ("done", "error", "paused"):
+                ov.set_state("idle")
+            elif ov.m.hide_at == 0:
+                ov.set_state(ov.m.state, None, hold=3)
+            self.idle_clear.start()
+
+
+def main() -> int:
+    win32.enable_dpi_awareness()
+    # 单实例
+    ctypes.windll.kernel32.CreateMutexW(None, False, "FreefallWin.SingleInstance")
+    if ctypes.windll.kernel32.GetLastError() == 183:
+        return 0
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setQuitOnLastWindowClosed(False)
+    app.setStyleSheet(theme.QSS)
+    app.setWindowIcon(theme.app_icon())
+    ff = FreefallApp(app)  # noqa: F841
+    return app.exec()
