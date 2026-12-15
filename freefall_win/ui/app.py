@@ -14,6 +14,7 @@ from .. import APP_NAME, executor, uia, win32
 from ..agent import Agent
 from ..config import MODES, Settings
 from ..hooks import Hooks
+from ..live import make_live
 from ..voice import Recorder, Speaker, STTError, transcribe
 from . import theme
 from .overlay import Overlay
@@ -40,7 +41,8 @@ class FreefallApp:
         self.b = Bridge()
         self.overlay = Overlay()
         self.recorder = Recorder()
-        self.overlay.level_fn = lambda: self.recorder.level
+        self.live_session = None
+        self.overlay.level_fn = lambda: (self.live_session.level if (self.live_session and self.live_session.active) else self.recorder.level)
         self.speaker = Speaker()
         self.speaker.enabled = self.s.tts
         self.speaker.voice_pref = self.s.tts_voice
@@ -68,6 +70,7 @@ class FreefallApp:
         self.panel.mode_changed.connect(self.set_mode)
         self.panel.settings_clicked.connect(self.open_settings)
         self.panel.mic_clicked.connect(lambda: self.overlay.set_state("listening", f"按住 {self.s.ptt_hotkey} 说话", hold=2.5))
+        self.panel.live_toggled.connect(self.toggle_live)
 
         self.hooks = Hooks(self.s.ptt_hotkey, self.s.bar_hotkey,
                            on_ptt_down=self.b.ptt_down.emit, on_ptt_up=self.b.ptt_up.emit,
@@ -92,6 +95,9 @@ class FreefallApp:
         self.tray.setToolTip(f"{APP_NAME} — 说话，它就动手")
         menu = QMenu()
         menu.addAction("打开面板", lambda: self.panel.popup(True))
+        self.live_action = QAction("Live 实时语音+看屏模式", menu, checkable=True)
+        self.live_action.toggled.connect(self.toggle_live)
+        menu.addAction(self.live_action)
         mm = menu.addMenu("模式")
         self.mode_group = QActionGroup(mm)
         self.mode_actions = {}
@@ -141,7 +147,29 @@ class FreefallApp:
             a.setChecked(k == s.mode)
         self.overlay.set_state("done", f"设置已保存 · {s.preset.label}", hold=2)
 
+    def toggle_live(self, on: bool):
+        if on:
+            if self.live_session and self.live_session.active:
+                return
+            self.live_session = make_live(self.s, self.agent, lambda txt: self.b.transcript.emit(txt, ""))
+            self.live_session.start()
+            self.panel.set_live_state(True)
+            self.live_action.blockSignals(True)
+            self.live_action.setChecked(True)
+            self.live_action.blockSignals(False)
+        else:
+            if self.live_session:
+                self.live_session.stop()
+                self.live_session = None
+            self.panel.set_live_state(False)
+            self.live_action.blockSignals(True)
+            self.live_action.setChecked(False)
+            self.live_action.blockSignals(False)
+            if not self.agent.busy:
+                self.overlay.set_state("idle")
+
     def quit(self):
+        self.toggle_live(False)
         self.agent.cancel("退出")
         self.hooks.stop()
         self.tray.hide()
@@ -201,6 +229,8 @@ class FreefallApp:
 
     def _kill(self):
         self.speaker.stop()
+        if self.live_session and self.live_session.active:
+            self.toggle_live(False)
         if self.pill.isVisible():
             self.pill._answer(False)
         if self.agent.busy:

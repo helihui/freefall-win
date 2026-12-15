@@ -68,6 +68,23 @@ def pointer_path(size: float) -> QPainterPath:
     return p
 
 
+def eye_icon(size: int = 32) -> QIcon:
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("#a1a1aa"), size / 14))
+    path = QPainterPath()
+    path.moveTo(size * 0.1, size * 0.5)
+    path.quadTo(size * 0.5, size * 0.12, size * 0.9, size * 0.5)
+    path.quadTo(size * 0.5, size * 0.88, size * 0.1, size * 0.5)
+    p.drawPath(path)
+    p.setBrush(QColor("#a1a1aa"))
+    p.drawEllipse(QPointF(size * 0.5, size * 0.5), size * 0.12, size * 0.12)
+    p.end()
+    return QIcon(pm)
+
+
 def app_icon(size: int = 64) -> QIcon:
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)

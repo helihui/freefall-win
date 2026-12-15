@@ -22,6 +22,7 @@ class Panel(QWidget):
     mode_changed = Signal(str)
     settings_clicked = Signal()
     mic_clicked = Signal()
+    live_toggled = Signal(bool)
 
     def __init__(self, settings: Settings):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -43,6 +44,12 @@ class Panel(QWidget):
         head = QHBoxLayout()
         self.title = QLabel("Freefall", objectName="Title")
         self.status = QLabel("", objectName="Muted")
+        self.live_btn = QPushButton("● Live", checkable=True, toolTip="开启/关闭实时语音+看屏模式（无需按住热键）")
+        self.live_btn.setStyleSheet(
+            "QPushButton { padding: 3px 9px; font-size: 12px; border-radius: 10px; }"
+            "QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #06b6d4, stop:1 #8b5cf6); border: none; color: #fff; font-weight: 600; }"
+        )
+        self.live_btn.toggled.connect(self.live_toggled)
         gear = QPushButton("⚙", objectName="Icon", toolTip="设置")
         gear.clicked.connect(self.settings_clicked)
         close = QPushButton("✕", objectName="Icon", toolTip="收起 (Esc)")
@@ -50,6 +57,7 @@ class Panel(QWidget):
         head.addWidget(self.title)
         head.addSpacing(6)
         head.addWidget(self.status, 1)
+        head.addWidget(self.live_btn)
         head.addWidget(gear)
         head.addWidget(close)
         lay.addLayout(head)
@@ -101,6 +109,12 @@ class Panel(QWidget):
         self.show_history()
 
     # ------------------------------------------------------------
+    def set_live_state(self, on: bool):
+        self.live_btn.blockSignals(True)
+        self.live_btn.setChecked(on)
+        self.live_btn.setText("● Live 中" if on else "● Live")
+        self.live_btn.blockSignals(False)
+
     def apply_settings(self, s: Settings):
         self.s = s
         for k, b in self.mode_buttons.items():

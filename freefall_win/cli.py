@@ -136,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("doctor", help="自检")
     e = sub.add_parser("elements", help="列出前台窗口无障碍元素")
     e.add_argument("delay", nargs="?", type=float, default=3.0)
+    m = sub.add_parser("mcp", help="启动 MCP 服务器（stdio）")
+    m.add_argument("--live", action="store_true", help="允许真实操作桌面（默认仅演练）")
     sub.add_parser("gui", help="启动托盘应用")
     a = p.parse_args(argv)
     if a.cmd == "run":
@@ -144,5 +146,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_doctor(a)
     if a.cmd == "elements":
         return _cmd_elements(a)
+    if a.cmd == "mcp":
+        from .mcp_server import serve_stdio
+        return serve_stdio(live=a.live)
     from .ui.app import main as gui
     return gui()

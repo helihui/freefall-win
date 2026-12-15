@@ -6,3 +6,4 @@ build/
 dist/
 *.spec
 .pytest_cache/
+*.egg-info/

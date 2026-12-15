@@ -41,9 +41,17 @@ flowchart LR
 
 ## 功能
 
-- **任意模型**：三种协议覆盖几乎所有模型——OpenAI 兼容 Chat Completions、Anthropic Messages、Gemini。全部流式、零 SDK、长连接复用。不支持的可选参数（如 `temperature`、`reasoning_effort`）被服务端拒绝时自动降级重试。
-- **坐标系自适应**：Gemini / Qwen3-VL 用它们训练时习惯的 0-1000 网格，其它模型用截图像素。
-- **UI Automation 元素表**：每轮列出前台应用的可交互元素 `#N`，模型可以 `press #12`、`type #3 "..."`，直接调用控件的 Invoke/Toggle/Select/Value 模式，不靠猜像素；执行前会复核元素是否变化。
+- **任意模型 + 原生 Computer Use**：
+  - **原生 Computer Use 协议**：内置 `Gemini Computer Use`（`ENVIRONMENT_DESKTOP`）、`OpenAI Computer Use`（Responses API + `computer_use_preview`）、`Anthropic Computer Use`（`computer_20250124`），自动把原生工具动作流式转成 Freefall 命令。
+  - **通用视觉模型 + Set-of-Mark (SoM) 视觉标注**：支持 OpenAI、Meta Muse、Google Gemini、Anthropic Claude、OpenRouter、通义千问、豆包、Ollama / LM Studio、任意自定义 API；自动在发给模型的截图副本上绘制 `#N` 控件编号，让非 Computer Use 专用模型也能精准操作。
+- **Live 实时语音+看屏模式（接近 OpenAI Skydive）**：面板顶部一键点击 **● Live** 开启，无需按住热键：
+  - **免热键持续聆听 (VAD)**：兼容任意模型（含 Meta Muse / 自定义 API / 本地模型），开口说话自动预取截屏与元素，停顿即执行。
+  - **Gemini Live / OpenAI Realtime**：WebSocket 全双工实时语音 + 持续变化门控屏幕帧 + 原生 `act`/`find`/`task`/`say` 工具调用 + 实时语音回复直出扬声器。
+- **强化的 Windows 桌面操控**：
+  - **UI Automation 元素表**：每轮列出前台应用的可交互元素 `#N`，支持 `press #12`、`type #3 "..."`，直接调用控件的 Invoke/Toggle/Select/Value 模式。
+  - **剪贴板高速输入**：中文与长文本自动经剪贴板 `Ctrl+V` 输入并还原原剪贴板（密码框除外），不丢字、兼容 Electron/微信/浏览器。
+  - **窗口管理与剪贴板读写**：支持 `focus_window "标题"` 直接切窗口、`clipboard` 读写系统剪贴板。
+- **MCP 服务器**：`python -m freefall_win mcp [--live]` 通过标准 stdio 暴露 `freefall_observe`、`freefall_act`、`freefall_run_task`、`freefall_windows`、`freefall_stop`，让 Claude Code / Cursor / Codex 直接操控 Windows。
 - **四种模式**：演练（只规划不点击）/ 后台（元素命令走 UIA，像素操作后指针归位）/ 驾驶（真鼠标真键盘）/ 引导（只讲解、指向、画圈画箭头，绝不操作）。
 - **伴随光标**：每块屏幕一个透明、鼠标穿透、置顶的覆盖层，光标会飞到要操作的位置并拖尾；聆听时光环随音量起伏、思考时流光、暂停琥珀色、出错抖动、完成绿色落地。覆盖层通过 `WDA_EXCLUDEFROMCAPTURE` **不会出现在发给模型的截图里**。
 - **即时命令（中英文）**：“打开记事本”“向下滚动 5”“下一个标签”“复制”“刷新”“按 ctrl+t”“输入 你好”“双击”“再来一次”……约 1 毫秒，不调模型。
@@ -112,14 +120,15 @@ point X Y "label" | point #N "label"   circle X Y R   arrow X1 Y1 X2 Y2   highli
 
 | freefall (macOS) | Freefall for Windows |
 |---|---|
-| ScreenCaptureKit | mss (GDI BitBlt) + 画面稳定门 |
-| Accessibility (AX) | UI Automation（缓存批量查询） |
-| CGEvent | SendInput（Unicode 直接输入，中文无需输入法） |
-| 菜单栏 + ⌃Space | 托盘 + 按住 Ctrl+Win |
+| ScreenCaptureKit | mss (GDI BitBlt) + 持续变化门控流 + 画面稳定门 |
+| Accessibility (AX) | UI Automation（缓存批量查询）+ Set-of-Mark 视觉标注 |
+| CGEvent | SendInput + 剪贴板高速输入 + 窗口管理 |
+| Gemini / OpenAI Computer Use | 原生 Gemini / OpenAI / Anthropic Computer Use |
+| Live 实时模式 | 免热键 VAD（全模型）+ Gemini Live + OpenAI Realtime |
+| MCP 服务器 | `python -m freefall_win mcp`（零额外依赖 stdio） |
+| 菜单栏 + ⌃Space | 托盘 + 按住 Ctrl+Win / 一键 Live |
 | Keychain | Windows 凭据管理器 |
-| macOS 语音 | SAPI 系统语音 |
-
-未包含：macOS 版的 Live 实时语音模式（预览功能）、MCP 服务器与 Dexter 指针通道。
+| macOS 语音 | SAPI 系统语音 / Live 实时语音 |
 
 ## 许可
 

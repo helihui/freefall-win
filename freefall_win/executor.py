@@ -203,9 +203,19 @@ class Executor:
         return "ok"
 
     # ------------------------------------------------ 键盘
-    def type_text(self, text: str) -> str:
+    def type_text(self, text: str, *, allow_paste: bool = True) -> str:
         if self.dry:
             return f"将输入 {len(text)} 个字符"
+        # 中文或较长文本优先走剪贴板粘贴（更快、不丢字、兼容微信/Electron/浏览器），贴完还原原剪贴板
+        if allow_paste and (len(text) > 16 or any(ord(c) > 127 for c in text)):
+            old = win32.clipboard_get()
+            if win32.clipboard_set(text):
+                time.sleep(0.02)
+                self.press(["ctrl", "v"])
+                time.sleep(0.08)
+                if old:
+                    win32.clipboard_set(old)
+                return "ok"
         chunk: list[INPUT] = []
         for ch in text.replace("\r\n", "\n"):
             if self.stop.is_set():
@@ -292,9 +302,18 @@ class Executor:
         elif how == "search":  # 兜底：开始菜单搜索
             self.press(["win"])
             time.sleep(0.45)
-            self.type_text(arg)
+            self.type_text(arg, allow_paste=False)
             time.sleep(0.7)
             self.press(["enter"])
+        self._mark()
+        return "ok"
+
+    def focus_window(self, target: str) -> str:
+        if self.dry:
+            return f"将切换到窗口「{target}」"
+        hit = win32.focus_window_by_name(target)
+        if not hit:
+            return f"error: 找不到标题或进程含「{target}」的窗口"
         self._mark()
         return "ok"
 
@@ -378,6 +397,10 @@ def start_apps(refresh: bool = False) -> list[tuple[str, str]]:
         except Exception:
             _apps_cache = []
         return _apps_cache
+
+
+def installed_apps(refresh: bool = False) -> list[tuple[str, str]]:
+    return start_apps(refresh=refresh)
 
 
 def _norm(s: str) -> str:

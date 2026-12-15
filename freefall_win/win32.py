@@ -119,6 +119,37 @@ def process_name(pid: int) -> str:
         kernel32.CloseHandle(h)
 
 
+EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+
+def running_apps() -> list[tuple[str, str, str]]:
+    """返回可见顶层窗口的 (进程名, 窗口标题, 可执行文件路径)。"""
+    out = []
+
+    def cb(hwnd, _):
+        if not user32.IsWindowVisible(hwnd) or not window_title(hwnd).strip():
+            return True
+        pid = window_pid(hwnd)
+        if pid == os.getpid():
+            return True
+        name = process_name(pid)
+        path = ""
+        h = kernel32.OpenProcess(0x1000, False, pid)
+        if h:
+            try:
+                buf = ctypes.create_unicode_buffer(520)
+                size = wintypes.DWORD(520)
+                if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                    path = buf.value
+            finally:
+                kernel32.CloseHandle(h)
+        out.append((name, window_title(hwnd), path))
+        return True
+
+    user32.EnumWindows(EnumWindowsProc(cb), 0)
+    return out
+
+
 def active_app() -> tuple[str, str]:
     """(进程名, 窗口标题)，忽略自己的窗口。"""
     hwnd = foreground_window()
@@ -171,5 +202,82 @@ def set_click_through(hwnd: int) -> None:
 
 
 def bring_to_front(hwnd: int) -> None:
-    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    else:
+        user32.ShowWindow(hwnd, 5)  # SW_SHOW
     user32.SetForegroundWindow(hwnd)
+
+
+def list_windows(limit: int = 20) -> list[tuple[int, str, str]]:
+    """列出当前可见的顶层应用窗口：[(hwnd, process_name, title), ...]。"""
+    out: list[tuple[int, str, str]] = []
+    mypid = os.getpid()
+    EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(hwnd, _):
+        if len(out) >= limit:
+            return False
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        if user32.GetWindowLongW(hwnd, -20) & 0x00000080:  # WS_EX_TOOLWINDOW
+            return True
+        title = window_title(hwnd).strip()
+        if not title or title in ("Program Manager", "Windows Input Experience"):
+            return True
+        pid = window_pid(hwnd)
+        if pid == mypid:
+            return True
+        r = window_rect(hwnd)
+        if not r or (r[2] < 80 and r[3] < 80 and not user32.IsIconic(hwnd)):
+            return True
+        out.append((hwnd, process_name(pid), title[:80]))
+        return True
+
+    user32.EnumWindows(EnumProc(cb), 0)
+    return out
+
+
+def focus_window_by_name(query: str) -> str | None:
+    """按窗口标题或进程名模糊切换窗口，返回命中的窗口标题。"""
+    q = query.strip().lower()
+    if not q:
+        return None
+    wins = list_windows(40)
+    for hwnd, proc, title in wins:
+        if q == title.lower() or q == proc.lower() or q == proc.lower().removesuffix(".exe"):
+            bring_to_front(hwnd)
+            return title
+    for hwnd, proc, title in wins:
+        if q in title.lower() or q in proc.lower():
+            bring_to_front(hwnd)
+            return title
+    return None
+
+
+def clipboard_get() -> str:
+    try:
+        import win32clipboard
+        win32clipboard.OpenClipboard()
+        try:
+            if win32clipboard.IsClipboardFormatAvailable(win32clipboard.CF_UNICODETEXT):
+                return win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT) or ""
+        finally:
+            win32clipboard.CloseClipboard()
+    except Exception:
+        pass
+    return ""
+
+
+def clipboard_set(text: str) -> bool:
+    try:
+        import win32clipboard
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardData(win32clipboard.CF_UNICODETEXT, text)
+            return True
+        finally:
+            win32clipboard.CloseClipboard()
+    except Exception:
+        return False

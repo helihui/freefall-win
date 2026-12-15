@@ -42,7 +42,9 @@ def client_for(base: str) -> httpx.Client:
     with _clients_lock:
         c = _clients.get(k)
         if c is None:
+            local = bool(re.match(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$", k, re.I))
             c = httpx.Client(timeout=httpx.Timeout(90.0, connect=10.0),
+                             trust_env=not local,  # 本机代理/Ollama 不走系统 HTTP 代理，防止被劫持或超时
                              limits=httpx.Limits(max_keepalive_connections=8, keepalive_expiry=120))
             _clients[k] = c
         return c
@@ -134,6 +136,9 @@ class OpenAIChat(Provider):
         headers = {"content-type": "application/json"}
         if self.key:
             headers["authorization"] = f"Bearer {self.key}"
+            if self.s.provider in ("custom", "lmstudio", "ollama"):
+                headers["x-api-key"] = self.key  # 不少自建代理只认 x-api-key / api-key
+                headers["api-key"] = self.key
         if self.s.provider == "openrouter":
             headers["HTTP-Referer"] = "https://github.com/freefall-win"
             headers["X-Title"] = "Freefall for Windows"
@@ -231,6 +236,15 @@ def make_provider(settings: Settings) -> Provider:
     fmt = settings.effective_format()
     if fmt == "demo":
         return Demo(settings)
+    if fmt == "gemini-cu":
+        from .computer_use import GeminiComputerUse
+        return GeminiComputerUse(settings)
+    if fmt == "openai-cu":
+        from .computer_use import OpenAIComputerUse
+        return OpenAIComputerUse(settings)
+    if fmt == "anthropic-cu":
+        from .computer_use import AnthropicComputerUse
+        return AnthropicComputerUse(settings)
     if fmt == "anthropic":
         return Anthropic(settings)
     if fmt == "gemini":

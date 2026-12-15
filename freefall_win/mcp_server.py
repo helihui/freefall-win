@@ -1,0 +1,165 @@
+"""Freefall MCP 服务器（JSON-RPC 2.0 over stdio，零额外依赖）。
+
+运行：`python -m freefall_win mcp`（默认 dry-run；加 `--live` 允许真实操作桌面）。
+工具：freefall_observe / freefall_act / freefall_run_task / freefall_windows / freefall_stop。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import sys
+import threading
+
+from . import APP_NAME, __version__, capture, win32
+from .agent import Agent
+from .config import Settings
+
+TOOLS = [
+    {
+        "name": "freefall_observe",
+        "description": "Capture the current Windows desktop screenshot (optionally with Set-of-Mark #N tags), foreground app, open windows, and UI Automation elements.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"som": {"type": "boolean", "description": "Draw #N badges on screenshot (default true)"}},
+        },
+    },
+    {
+        "name": "freefall_act",
+        "description": "Execute Freefall command lines (e.g. 'click 500 300', 'press #5', 'type #2 \"hello\"', 'press ctrl+t', 'open \"notepad\"', 'focus_window \"Chrome\"') through the safety gate.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
+            "required": ["lines"],
+        },
+    },
+    {
+        "name": "freefall_run_task",
+        "description": "Run a natural-language desktop task autonomously with Freefall's visual planner.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "What to do on the PC"},
+                "mode": {"type": "string", "enum": ["dry-run", "background", "drive", "guide"]},
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "freefall_windows",
+        "description": "List currently visible top-level Windows applications.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "freefall_stop",
+        "description": "Immediately stop any running Freefall task and release held keys.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+
+class MCPServer:
+    def __init__(self, *, live: bool = False):
+        self.s = Settings.load()
+        self.s.mode = "drive" if live else "dry-run"
+        self.live = live
+        self.events: list[tuple[str, dict]] = []
+        self.done_ev = threading.Event()
+        self.agent = Agent(self.s, self._on_event, lambda desc, reason: False)
+
+    def _on_event(self, kind: str, data: dict):
+        self.events.append((kind, data))
+        if kind == "idle":
+            self.done_ev.set()
+
+    def handle(self, req: dict) -> dict | None:
+        mid = req.get("id")
+        method = req.get("method", "")
+        params = req.get("params") or {}
+        if method == "initialize":
+            return self._ok(mid, {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": f"{APP_NAME}-win", "version": __version__},
+            })
+        if method == "notifications/initialized":
+            return None
+        if method == "ping":
+            return self._ok(mid, {})
+        if method == "tools/list":
+            return self._ok(mid, {"tools": TOOLS})
+        if method == "tools/call":
+            return self._call(mid, params.get("name", ""), params.get("arguments") or {})
+        return self._err(mid, -32601, f"Method not found: {method}")
+
+    def _call(self, mid, name: str, args: dict) -> dict:
+        try:
+            if name == "freefall_windows":
+                wins = [{"hwnd": h, "process": p, "title": t} for h, p, t in win32.list_windows(30)]
+                return self._ok(mid, {"content": [{"type": "text", "text": json.dumps(wins, ensure_ascii=False, indent=2)}]})
+            if name == "freefall_stop":
+                self.agent.cancel("MCP stop")
+                return self._ok(mid, {"content": [{"type": "text", "text": "stopped"}]})
+            if name == "freefall_observe":
+                ob = self.agent.observe()
+                use_som = args.get("som", True)
+                jpg = capture.annotate_som(ob.frame, ob.elements) if (use_som and ob.elements) else ob.frame.jpeg()
+                els = [self.agent._fmt_el(e, ob.frame, "pixels") for e in ob.elements]
+                meta = {
+                    "mode": self.s.mode, "app": ob.app, "title": ob.title,
+                    "screenshot": f"{ob.frame.width}x{ob.frame.height}",
+                    "windows": ob.windows, "elements": [x for x in els if x],
+                }
+                return self._ok(mid, {"content": [
+                    {"type": "text", "text": json.dumps(meta, ensure_ascii=False, indent=2)},
+                    {"type": "image", "data": base64.b64encode(jpg).decode("ascii"), "mimeType": "image/jpeg"},
+                ]})
+            if name == "freefall_act":
+                lines = [str(x) for x in (args.get("lines") or [])]
+                res = self.agent.run_lines(lines, task="mcp")
+                return self._ok(mid, {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False, indent=2)}]})
+            if name == "freefall_run_task":
+                text = str(args.get("text", "")).strip()
+                if not text:
+                    return self._ok(mid, {"isError": True, "content": [{"type": "text", "text": "text is required"}]})
+                req_mode = args.get("mode")
+                if req_mode in ("dry-run", "background", "drive", "guide"):
+                    if not self.live and req_mode in ("background", "drive"):
+                        return self._ok(mid, {"isError": True, "content": [{"type": "text", "text": "MCP started without --live; only dry-run/guide allowed"}]})
+                    self.s.mode = req_mode
+                self.events.clear()
+                self.done_ev.clear()
+                if not self.agent.submit(text):
+                    return self._ok(mid, {"isError": True, "content": [{"type": "text", "text": "agent is busy"}]})
+                self.done_ev.wait(timeout=180)
+                idle = next((d for k, d in reversed(self.events) if k == "idle"), {"ok": False, "summary": "timeout"})
+                steps = [d for k, d in self.events if k == "step" and d.get("status") != "run"]
+                return self._ok(mid, {"content": [{"type": "text", "text": json.dumps({**idle, "steps": steps}, ensure_ascii=False, indent=2)}]})
+            return self._err(mid, -32602, f"Unknown tool: {name}")
+        except Exception as e:  # noqa: BLE001
+            return self._ok(mid, {"isError": True, "content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}]})
+
+    @staticmethod
+    def _ok(mid, result: dict) -> dict:
+        return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+    @staticmethod
+    def _err(mid, code: int, msg: str) -> dict:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": msg}}
+
+
+def serve_stdio(*, live: bool = False) -> int:
+    win32.enable_dpi_awareness()
+    srv = MCPServer(live=live)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except ValueError:
+            continue
+        resp = srv.handle(req)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+    return 0

@@ -5,10 +5,12 @@ import threading
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+                               QLineEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget, QPlainTextEdit)
 
 from .. import config
-from ..config import MODES, PRESETS, STT_CHOICES, Settings
+from ..config import LIVE_CHOICES, MODES, PRESETS, STT_CHOICES, Settings
+from ..executor import installed_apps
+from .theme import eye_icon as app_icon_eye
 
 DISCLOSURE = (
     "<b>什么会离开你的电脑</b><br><br>"
@@ -41,9 +43,21 @@ class SettingsDialog(QDialog):
             self.provider.addItem(p.label, p.id)
         self.model = QComboBox(editable=True)
         self.key = QLineEdit(echoMode=QLineEdit.Password)
+        eye = self.key.addAction(app_icon_eye(), QLineEdit.TrailingPosition)
+        eye.setToolTip("显示/隐藏 Key")
+        eye.triggered.connect(lambda: self.key.setEchoMode(
+            QLineEdit.Normal if self.key.echoMode() == QLineEdit.Password else QLineEdit.Password))
         self.base = QLineEdit(placeholderText="留空使用默认地址")
         self.fmt = QComboBox()
-        for k, lbl in [("", "跟随预设"), ("openai", "OpenAI 兼容 (Chat Completions)"), ("anthropic", "Anthropic Messages"), ("gemini", "Gemini")]:
+        for k, lbl in [
+            ("", "跟随预设"),
+            ("openai", "OpenAI 兼容 (Chat Completions)"),
+            ("openai-cu", "OpenAI Computer Use (Responses API)"),
+            ("gemini", "Gemini (流式视觉)"),
+            ("gemini-cu", "Gemini Computer Use (原生桌面工具)"),
+            ("anthropic", "Anthropic Messages"),
+            ("anthropic-cu", "Anthropic Computer Use (computer_20250124)"),
+        ]:
             self.fmt.addItem(lbl, k)
         self.space = QComboBox()
         for k, lbl in [("auto", "自动"), ("pixels", "截图像素"), ("norm1000", "0-1000 网格（Gemini/Qwen3-VL）")]:
@@ -62,6 +76,7 @@ class SettingsDialog(QDialog):
         row.addWidget(self.test_btn)
         row.addWidget(self.test_out, 1)
         f.addRow("", row)
+        self._provider_id = self.provider.currentData()
         self.provider.currentIndexChanged.connect(self._provider_changed)
         tabs.addTab(pm, "模型")
 
@@ -81,6 +96,12 @@ class SettingsDialog(QDialog):
         self.voice = QLineEdit(placeholderText="语音名关键字，如 Huihui / Xiaoxiao，留空自动")
         self.ptt = QLineEdit()
         self.bar = QLineEdit()
+        self.live_backend = QComboBox()
+        for k, lbl in LIVE_CHOICES.items():
+            self.live_backend.addItem(lbl, k)
+        self.live_model = QLineEdit(placeholderText="留空用默认（gemini-4-live / gpt-realtime-2.1）")
+        f2.addRow("Live 实时引擎", self.live_backend)
+        f2.addRow("Live 模型", self.live_model)
         f2.addRow("语音识别", self.stt)
         f2.addRow("识别模型", self.stt_model)
         f2.addRow("识别地址", self.stt_base)
@@ -102,14 +123,31 @@ class SettingsDialog(QDialog):
         self.confirm = QCheckBox("发送、删除、支付、输入密码前先问我")
         self.takeover = QCheckBox("驾驶/演练模式下，我一动鼠标键盘就停止")
         self.elements = QCheckBox("读取前台应用的无障碍元素（更准更快）")
+        self.som = QCheckBox("视觉编号标注 (SoM)：在发给模型的截图中标出 #N 控件编号")
         self.turns = QSpinBox(minimum=1, maximum=100)
         self.img = QSpinBox(minimum=640, maximum=2560, singleStep=128)
         f3.addRow("默认模式", self.mode)
         f3.addRow("", self.confirm)
         f3.addRow("", self.takeover)
         f3.addRow("", self.elements)
+        f3.addRow("", self.som)
         f3.addRow("最大步数", self.turns)
         f3.addRow("截图长边", self.img)
+        self.role_prompt = QPlainTextEdit()
+        self.role_prompt.setPlaceholderText("定义助手角色，例如：你是我的 Windows 桌面助手。")
+        self.role_prompt.setMaximumHeight(72)
+        self.action_rules = QPlainTextEdit()
+        self.action_rules.setPlaceholderText("每行一条规则，例如：优先本地应用；优先点击界面，找不到时再搜索网页。")
+        self.action_rules.setMaximumHeight(96)
+        f3.addRow("系统角色", self.role_prompt)
+        f3.addRow("操作规则", self.action_rules)
+        self.scan_apps_btn = QPushButton("扫描开始菜单应用")
+        self.scan_apps_out = QLabel("应用目录首次使用时会自动扫描并缓存")
+        self.scan_apps_btn.clicked.connect(self._scan_apps)
+        app_row = QHBoxLayout()
+        app_row.addWidget(self.scan_apps_btn)
+        app_row.addWidget(self.scan_apps_out, 1)
+        f3.addRow("本地应用", app_row)
         tabs.addTab(pb, "行为")
 
         # ---------------- 隐私
@@ -141,6 +179,8 @@ class SettingsDialog(QDialog):
         self.fmt.setCurrentIndex(max(0, self.fmt.findData(s.api_format)))
         self.space.setCurrentIndex(max(0, self.space.findData(s.coord_space)))
         self.stt.setCurrentIndex(max(0, self.stt.findData(s.stt)))
+        self.live_backend.setCurrentIndex(max(0, self.live_backend.findData(s.live_backend)))
+        self.live_model.setText(s.live_model)
         self.stt_model.setText(s.stt_model)
         self.stt_base.setText(s.stt_base_url)
         i = self.lang.findData(s.language)
@@ -156,20 +196,47 @@ class SettingsDialog(QDialog):
         self.confirm.setChecked(s.confirmations)
         self.takeover.setChecked(s.user_takeover)
         self.elements.setChecked(s.use_elements)
+        self.som.setChecked(s.som_overlay)
         self.turns.setValue(s.max_turns)
         self.img.setValue(s.image_max)
+        self.role_prompt.setPlainText(s.system_role)
+        self.action_rules.setPlainText(s.action_rules)
         if config.has_key("groq"):
             self.stt_key.setPlaceholderText("已保存（留空不修改）")
 
+    def _scan_apps(self):
+        self.scan_apps_btn.setEnabled(False)
+        self.scan_apps_out.setText("正在扫描…")
+
+        def run():
+            try:
+                count = len(installed_apps(refresh=True))
+                msg = f"已扫描并缓存 {count} 个开始菜单应用"
+            except Exception as e:
+                msg = f"扫描失败：{e}"
+            from PySide6.QtCore import QMetaObject, Q_ARG
+            QMetaObject.invokeMethod(self, "_scan_apps_done", Qt.QueuedConnection, Q_ARG(str, msg))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    @Slot(str)
+    def _scan_apps_done(self, msg: str):
+        self.scan_apps_out.setText(msg)
+        self.scan_apps_btn.setEnabled(True)
+
     def _provider_changed(self):
         pid = self.provider.currentData()
+        changed = pid != self._provider_id
         p = PRESETS[pid]
         self.model.clear()
         self.model.addItems(list(p.models) or ([p.model] if p.model else []))
         self.model.setCurrentText(p.model if pid != self.s.provider or not self.s.model else self.s.model)
-        self.key.clear()
+        if changed:
+            self.key.clear()
+            self._provider_id = pid
         self.key.setEnabled(p.needs_key or pid == "custom")
-        self.key.setPlaceholderText(("已保存（留空不修改）" if config.has_key(pid) else "粘贴 API Key")
+        saved = config.get_key(pid) if (p.needs_key or pid == "custom") else ""
+        self.key.setPlaceholderText((f"已保存 {config.mask_key(saved)}（留空不修改）" if saved else "粘贴 API Key")
                                     if p.needs_key or pid == "custom" else "无需 Key")
         self.base.setPlaceholderText(p.base_url or "必填：例如 https://api.example.com/v1")
         if pid != self.s.provider:
@@ -183,6 +250,8 @@ class SettingsDialog(QDialog):
         s.api_format = self.fmt.currentData()
         s.coord_space = self.space.currentData()
         s.stt = self.stt.currentData()
+        s.live_backend = self.live_backend.currentData()
+        s.live_model = self.live_model.text().strip()
         s.stt_model = self.stt_model.text().strip()
         s.stt_base_url = self.stt_base.text().strip()
         li = self.lang.findText(self.lang.currentText())
@@ -195,21 +264,33 @@ class SettingsDialog(QDialog):
         s.confirmations = self.confirm.isChecked()
         s.user_takeover = self.takeover.isChecked()
         s.use_elements = self.elements.isChecked()
+        s.som_overlay = self.som.isChecked()
         s.max_turns = self.turns.value()
         s.image_max = self.img.value()
+        s.system_role = self.role_prompt.toPlainText().strip()
+        s.action_rules = self.action_rules.toPlainText().strip()
         return s
 
     def _store_keys(self, s: Settings):
-        if self.key.text().strip():
-            config.set_key(s.provider, self.key.text().strip())
-        if self.stt_key.text().strip():
-            config.set_key("custom_stt" if s.stt == "custom" else "groq", self.stt_key.text().strip())
+        k = config.clean_key(self.key.text())
+        if k:
+            config.set_key(s.provider, k)
+            if k != self.key.text():
+                self.key.setText(k)  # 显示清理后的 Key（去掉了空格/引号/Bearer 前缀）
+        sk = config.clean_key(self.stt_key.text())
+        if sk:
+            config.set_key("custom_stt" if s.stt == "custom" else "groq", sk)
 
     def _test(self):
         s = self._collect()
-        self._store_keys(s)
-        self.key.clear()
-        self.test_out.setText("测试中…")
+        try:
+            self._store_keys(s)  # 保存但不清空输入框
+        except OSError as e:
+            self._test_done(f"✕ 无法保存 Key 到凭据管理器：{e}")
+            return
+        key = config.get_key(s.provider)
+        used = f"Key {config.mask_key(key)}" if key else "未设置 Key"
+        self.test_out.setText(f"测试中…（{used}）")
         self.test_btn.setEnabled(False)
 
         def run():
@@ -222,7 +303,7 @@ class SettingsDialog(QDialog):
                 out = "".join(p.stream("Reply with exactly: done \"ok\"", [Msg("user", "ping")], ev))
                 msg = f"✓ 可用（{(time.perf_counter() - t0) * 1000:.0f}ms）：{out.strip()[:40]}"
             except Exception as e:  # noqa: BLE001
-                msg = f"✕ {e}"
+                msg = f"✕ {e}（使用的 {used}）"
             from PySide6.QtCore import QMetaObject, Q_ARG
             QMetaObject.invokeMethod(self, "_test_done", Qt.QueuedConnection, Q_ARG(str, msg))
 
@@ -230,7 +311,10 @@ class SettingsDialog(QDialog):
 
     @Slot(str)
     def _test_done(self, msg: str):
-        self.test_out.setText(msg[:200])
+        short = msg if len(msg) <= 90 else msg[:88] + "…"
+        self.test_out.setText(short)
+        self.test_out.setToolTip(msg)  # 悬停看完整错误
+        self.test_out.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.test_btn.setEnabled(True)
 
     def _save(self):

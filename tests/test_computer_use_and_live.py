@@ -1,0 +1,118 @@
+"""原生 Computer Use（Gemini / OpenAI / Anthropic）、SoM 叠图、Live 元素解析、MCP 服务器测试。"""
+import json
+import threading
+
+import httpx
+from PIL import Image
+
+from freefall_win import capture, computer_use as CU, live, mcp_server, providers, uia
+from freefall_win.commands import parse
+from freefall_win.config import Settings
+from freefall_win.providers import Msg, lines_from, make_provider
+
+
+def _install(base: str, handler):
+    key = "/".join(base.split("/", 3)[:3])
+    providers._clients[key] = httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _sse(events: list) -> bytes:
+    return "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode() + b"data: [DONE]\n\n"
+
+
+def test_gemini_computer_use_actions_and_stream(monkeypatch):
+    assert CU.gemini_action_to_lines("click_at", {"x": 500, "y": 500}, 1000, 800) == ["click 500 400"]
+    assert CU.gemini_action_to_lines("type_text_at", {"x": 100, "y": 200, "text": "hello", "clear_before_typing": True, "press_enter": True}, 1000, 1000) == [
+        "click 100 200", "press ctrl+a", "press delete", 'type "hello"', "press enter"
+    ]
+    assert CU.gemini_action_to_lines("key_combination", {"keys": "Control_L+Shift_L+T"}, 1000, 1000) == ["press ctrl+shift+t"]
+    assert CU.gemini_action_to_lines("navigate", {"url": "https://example.com"}, 1000, 1000) == ['open "https://example.com"']
+
+    monkeypatch.setattr(providers, "get_key", lambda p: "gkey")
+
+    def handler(req):
+        body = json.loads(req.content)
+        assert body["tools"] == [{"computerUse": {"environment": "ENVIRONMENT_DESKTOP"}}]
+        evs = [{"candidates": [{"content": {"parts": [
+            {"functionCall": {"name": "click_at", "args": {"x": 500, "y": 250}}},
+            {"functionCall": {"name": "press_key", "args": {"key": "Return"}}},
+        ]}}]}]
+        return httpx.Response(200, content=_sse(evs))
+
+    s = Settings(provider="gemini-cu")
+    _install(s.effective_base_url(), handler)
+    p = make_provider(s)
+    out = list(lines_from(p.stream("sys", [Msg("user", "Screenshot: 1200x800 px", [b"jpg"])], threading.Event())))
+    assert out == ["click 600 200", "press enter"]
+
+
+def test_openai_computer_use_stream(monkeypatch):
+    monkeypatch.setattr(providers, "get_key", lambda p: "okey")
+
+    def handler(req):
+        assert str(req.url).endswith("/responses")
+        body = json.loads(req.content)
+        assert body["tools"][0]["type"] == "computer_use_preview"
+        assert body["tools"][0]["display_width"] == 1280
+        evs = [
+            {"type": "response.output_item.done", "item": {"type": "computer_call", "action": {"type": "click", "x": 320, "y": 180, "button": "left"}}},
+            {"type": "response.output_item.done", "item": {"type": "computer_call", "action": {"type": "type", "text": "你好"}}},
+            {"type": "response.output_item.done", "item": {"type": "computer_call", "action": {"type": "keypress", "keys": ["Return"]}}},
+        ]
+        return httpx.Response(200, content=_sse(evs))
+
+    s = Settings(provider="openai-cu")
+    _install(s.effective_base_url(), handler)
+    out = list(lines_from(make_provider(s).stream("sys", [Msg("user", "Screenshot: 1280x720 px", [b"jpg"])], threading.Event())))
+    assert out == ["click 320 180 left", 'type "你好"', "press enter"]
+
+
+def test_anthropic_computer_use_stream(monkeypatch):
+    monkeypatch.setattr(providers, "get_key", lambda p: "akey")
+
+    def handler(req):
+        assert req.headers["anthropic-beta"] == "computer-use-2025-01-25"
+        body = json.loads(req.content)
+        assert body["tools"][0]["type"] == "computer_20250124"
+        evs = [
+            {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "computer"}},
+            {"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": '{"action":"double_click","coordinate":[400,300]}'}},
+            {"type": "content_block_stop"},
+        ]
+        return httpx.Response(200, content=_sse(evs))
+
+    s = Settings(provider="anthropic-cu")
+    _install(s.effective_base_url(), handler)
+    out = list(lines_from(make_provider(s).stream("sys", [Msg("user", "Screenshot: 1000x600 px", [b"jpg"])], threading.Event())))
+    assert out == ["double 400 300"]
+
+
+def test_som_overlay_draws_jpeg():
+    f = capture.Frame(Image.new("RGB", (640, 360), (20, 20, 20)), 0, 0, 1280, 720)
+    els = [uia.Element(1, "button", "发送", (100, 100, 120, 40)), uia.Element(2, "edit", "输入框", (300, 200, 400, 50))]
+    raw = f.jpeg()
+    som = capture.annotate_som(f, els)
+    assert som[:2] == b"\xff\xd8" and som != raw
+
+
+def test_live_element_resolution_and_commands():
+    els = [uia.Element(1, "button", "发送消息", (100, 100, 80, 30)), uia.Element(2, "edit", "Search Google", (200, 200, 300, 40))]
+    f = capture.Frame(Image.new("RGB", (1000, 500)), 0, 0, 1000, 500)
+    assert live.find_element("发送", els).id == 1
+    assert live.find_element("search", els).id == 2
+    assert live.resolve_live_lines(['click @"发送"', 'double @"Search Google"'], els, f) == ["press #1", "double 350 220"]
+    assert parse('focus_window "Chrome"').verb == "focus_window"
+    assert parse('clipboard "abc"').args["text"] == "abc"
+    assert parse("clipboard").args["text"] is None
+
+
+def test_mcp_protocol():
+    srv = mcp_server.MCPServer(live=False)
+    r1 = srv.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert r1["result"]["serverInfo"]["name"] == "Freefall-win"
+    r2 = srv.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    names = {t["name"] for t in r2["result"]["tools"]}
+    assert {"freefall_observe", "freefall_act", "freefall_run_task", "freefall_windows", "freefall_stop"} <= names
+    # 未加 --live 时拒绝 drive 模式
+    r3 = srv.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "freefall_run_task", "arguments": {"text": "x", "mode": "drive"}}})
+    assert r3["result"].get("isError") is True

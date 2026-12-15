@@ -29,13 +29,20 @@ class Preset:
 PRESETS: dict[str, Preset] = {p.id: p for p in [
     Preset("openai", "OpenAI", "openai", "https://api.openai.com/v1", "gpt-6-luna",
            ("OPENAI_API_KEY",), ("gpt-6-luna", "gpt-6", "gpt-5.5", "gpt-5.4-mini")),
+    Preset("openai-cu", "OpenAI Computer Use", "openai-cu", "https://api.openai.com/v1", "computer-use-preview",
+           ("OPENAI_API_KEY",), ("computer-use-preview", "gpt-6-luna", "gpt-5.5")),
     Preset("muse", "Meta Muse", "openai", "https://api.meta.ai/v1", "muse-spark-1.3",
            ("MODEL_API_KEY", "META_API_KEY", "MUSE_API_KEY"), ("muse-spark-1.3", "muse-spark-1.2", "muse-spark-1.1")),
     Preset("gemini", "Google Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta",
            "gemini-3.5-flash", ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
            ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-pro", "gemini-3.1-flash-lite"), space="norm1000"),
+    Preset("gemini-cu", "Gemini Computer Use", "gemini-cu", "https://generativelanguage.googleapis.com/v1beta",
+           "gemini-4-neon", ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+           ("gemini-4-neon", "gemini-2.5-computer-use-preview-10-2025"), space="pixels"),
     Preset("anthropic", "Anthropic Claude", "anthropic", "https://api.anthropic.com/v1", "claude-haiku-5.5",
            ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY"), ("claude-haiku-5.5", "claude-sonnet-5", "claude-opus-5")),
+    Preset("anthropic-cu", "Anthropic Computer Use", "anthropic-cu", "https://api.anthropic.com/v1", "claude-sonnet-5",
+           ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY"), ("claude-sonnet-5", "claude-opus-5", "claude-sonnet-4-5-20250929")),
     Preset("openrouter", "OpenRouter", "openai", "https://openrouter.ai/api/v1", "anthropic/claude-haiku-5.5",
            ("OPENROUTER_API_KEY",), ("anthropic/claude-haiku-5.5", "google/gemini-3.5-flash", "openai/gpt-6-luna",
                                      "meta/muse-spark-1.3", "qwen/qwen3-vl-plus")),
@@ -49,6 +56,12 @@ PRESETS: dict[str, Preset] = {p.id: p for p in [
     Preset("custom", "自定义 API", "openai", "", "", ("FREEFALL_API_KEY",)),
     Preset("demo", "演示（无需 Key）", "demo", "", "demo", (), needs_key=False),
 ]}
+
+LIVE_CHOICES = {
+    "vad": "免热键持续聆听（兼容任意模型，含 Muse / 自定义 API）",
+    "gemini-live": "Gemini Live 实时语音+看屏（WebSocket 全双工）",
+    "openai-realtime": "OpenAI Realtime 实时语音+看屏（WebSocket）",
+}
 
 STT_CHOICES = {
     "auto": "自动（跟随模型提供方）",
@@ -80,7 +93,10 @@ class Settings:
     max_turns: int = 25
     image_max: int = 1280
     use_elements: bool = True
+    som_overlay: bool = True        # Set-of-Mark：在发给模型的截图副本上画 #N 编号，大幅提升点击准确率
     user_takeover: bool = True      # 驾驶/演练模式下，你一动鼠标键盘就停
+    live_backend: str = "vad"       # vad | gemini-live | openai-realtime
+    live_model: str = ""            # 留空用默认（gemini-4-live / gpt-realtime-2.1）
     stt: str = "auto"
     stt_model: str = ""
     stt_base_url: str = ""
@@ -90,6 +106,9 @@ class Settings:
     ptt_hotkey: str = "ctrl+win"    # 按住说话
     bar_hotkey: str = "ctrl+shift+space"  # 打开输入框
     disclosure_accepted: bool = False
+    system_role: str = "你是我的 Windows 桌面助手，优先理解我的目标并稳妥完成任务。"
+    action_rules: str = ("优先在本地已打开的应用中完成任务；确实找不到或无法完成时再使用网页。"
+                        "优先通过点击可见界面操作，不要优先用命令启动应用；仅在界面入口不可用时使用 open。")
     extra: dict = field(default_factory=dict)
 
     # ------------------------------------------------
@@ -109,7 +128,10 @@ class Settings:
     def effective_space(self) -> str:
         if self.coord_space in ("pixels", "norm1000"):
             return self.coord_space
-        if self.effective_format() == "gemini" or "gemini" in self.effective_model().lower():
+        fmt = self.effective_format()
+        if fmt in ("gemini-cu", "openai-cu", "anthropic-cu"):
+            return "pixels"  # 原生 Computer Use 适配器内部已把动作转成截图像素坐标
+        if fmt == "gemini" or "gemini" in self.effective_model().lower():
             return "norm1000"
         if "qwen" in self.effective_model().lower() and "vl" in self.effective_model().lower():
             return "norm1000" if "qwen3" in self.effective_model().lower() else "pixels"
@@ -191,16 +213,36 @@ def _read_cred(provider: str) -> str:
 
 
 def get_key(provider: str) -> str:
-    v = _read_cred(provider)
+    # *-cu 共用同厂商已保存的 Key
+    alias = {"openai-cu": "openai", "gemini-cu": "gemini", "anthropic-cu": "anthropic"}.get(provider)
+    v = _read_cred(provider) or (_read_cred(alias) if alias else "")
     if v:
-        return v
+        return clean_key(v)
     p = PRESETS.get(provider)
     envs = p.env if p else {"groq": ("GROQ_API_KEY",), "custom_stt": ("FREEFALL_STT_KEY",)}.get(provider, ())
     for env in envs:
         if os.environ.get(env):
-            return os.environ[env]
+            return clean_key(os.environ[env])
     return ""
 
 
 def has_key(provider: str) -> bool:
     return bool(get_key(provider))
+
+
+def clean_key(key: str) -> str:
+    """粘贴的 Key 常带空格、换行、引号、零宽字符或 'Bearer ' 前缀，统一清掉。"""
+    import re
+    k = re.sub(r"[\s\u200b-\u200f\u2060\ufeff]+", "", key or "")
+    k = k.strip("\"'“”‘’`")
+    if k.lower().startswith("bearer"):
+        k = k[6:]
+    return k
+
+
+def mask_key(key: str) -> str:
+    if not key:
+        return ""
+    if len(key) <= 10:
+        return f"{key[:2]}…（{len(key)} 位）"
+    return f"{key[:4]}…{key[-4:]}（{len(key)} 位）"

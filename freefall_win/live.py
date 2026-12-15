@@ -1,0 +1,618 @@
+"""Live 实时模式（接近 OpenAI Skydive 的全双工语音+看屏体验）：
+
+1. vad             : 免热键持续聆听（兼容任意模型：Meta Muse / OpenAI / Gemini / Claude / 自定义 API / Ollama）
+2. gemini-live     : Gemini Live WebSocket 全双工（实时 16kHz 语音输入 + 持续屏幕帧 + 原生工具调用 + 24kHz 语音直出）
+3. openai-realtime : OpenAI Realtime WebSocket 全双工（实时 24kHz 语音输入 + 屏幕帧 + 原生工具调用 + 24kHz 语音直出）
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import queue
+import re
+import ssl
+import threading
+import time
+from typing import Callable
+
+import certifi
+import numpy as np
+
+from . import capture, uia, win32
+from .agent import Agent
+from .config import Settings, get_key
+from .voice import RATE, STTError, transcribe
+
+LIVE_SYSTEM = (
+    "You are Freefall Live, a real-time voice and screen assistant on Windows. "
+    "You hear the user continuously and see their screen as frames arrive. "
+    "Act immediately with tools when the request is clear. Keep spoken replies brief and in the user's language.\n"
+    "Tools:\n"
+    "- act(lines): run Freefall commands, e.g. click @\"Search\", type \"hello\", press enter, open \"notepad\", "
+    "focus_window \"Chrome\", scroll 640 360 0 300. Prefer @\"element name\" instead of guessing coordinates.\n"
+    "- find(target): locate a visible UI element by name/description.\n"
+    "- task(text): delegate a complex multi-step task to the full visual planner.\n"
+    "- say(text): display a short bubble on screen."
+)
+
+LIVE_TOOLS = [
+    {
+        "name": "act",
+        "description": "Run Freefall desktop command lines (click @\"target\", type \"text\", press ctrl+t, open \"app\", focus_window \"title\").",
+        "parameters": {
+            "type": "object",
+            "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
+            "required": ["lines"],
+        },
+    },
+    {
+        "name": "find",
+        "description": "Find a visible UI element on the foreground window by its text/name.",
+        "parameters": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
+    },
+    {
+        "name": "task",
+        "description": "Delegate a multi-step desktop job to the main visual planner.",
+        "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    },
+    {
+        "name": "say",
+        "description": "Show a short status bubble on screen.",
+        "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    },
+]
+
+_AT_REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\')')
+
+
+def find_element(query: str, elements: list[uia.Element]) -> uia.Element | None:
+    """在 UIA 元素表中按名称/角色模糊查找最匹配的控件。"""
+    q = query.strip().lower()
+    if not q or not elements:
+        return None
+    best = None
+    best_score = 0
+    tokens = [t for t in re.split(r"[\s,，]+", q) if t]
+    for e in elements:
+        name = e.name.lower()
+        role = e.role.lower()
+        hay = f"{name} {role}"
+        if name == q:
+            return e
+        score = 0
+        if q in name:
+            score = 90 - min(40, abs(len(name) - len(q)))
+        elif name and name in q:
+            score = 70
+        elif tokens:
+            hits = sum(1 for t in tokens if t in hay)
+            if hits:
+                score = int(60 * hits / len(tokens))
+        if score > best_score:
+            best_score = score
+            best = e
+    return best if best_score >= 30 else None
+
+
+def resolve_live_lines(lines: list[str], elements: list[uia.Element], frame: capture.Frame | None) -> list[str]:
+    """把 Live 模型写的 `click @"搜索"` 解析为 `press #N` 或截图像素坐标。"""
+    out = []
+    for line in lines:
+        m = _AT_REF.search(line)
+        if not m:
+            out.append(line)
+            continue
+        target = m.group(1) or m.group(2) or ""
+        el = find_element(target, elements)
+        if el is None:
+            out.append(f'say "未找到控件：{target}"')
+            continue
+        low = line.strip().lower()
+        if low.startswith("click ") and frame is not None:
+            out.append(f"press #{el.id}")
+        elif frame is not None:
+            px = frame.from_screen(*el.center)
+            if px is not None:
+                out.append(_AT_REF.sub(f"{px[0]} {px[1]}", line, count=1))
+            else:
+                out.append(f"press #{el.id}")
+        else:
+            out.append(f"press #{el.id}")
+    return out
+
+
+def _execute_tool(name: str, args: dict, agent: Agent) -> dict:
+    """统一执行 Live 模型的工具调用，所有动作都走 Agent 的安全门和模式。"""
+    if name == "say":
+        txt = str(args.get("text", "")).strip()
+        if txt:
+            agent.emit("say", {"text": txt})
+        return {"ok": True}
+    if name == "task":
+        txt = str(args.get("text", "")).strip()
+        if not txt:
+            return {"ok": False, "error": "empty task"}
+        ok = agent.submit(txt)
+        return {"ok": ok, "status": "started" if ok else "agent busy"}
+    if name == "find":
+        q = str(args.get("target", ""))
+        ob = agent.observe()
+        el = find_element(q, ob.elements)
+        if el is None:
+            return {"found": False, "available": [f"#{e.id} {e.role} {e.name}" for e in ob.elements[:20]]}
+        return {"found": True, "id": f"#{el.id}", "role": el.role, "name": el.name}
+    if name == "act":
+        raw_lines = args.get("lines") or []
+        if isinstance(raw_lines, str):
+            raw_lines = [raw_lines]
+        ob = agent.observe()
+        resolved = resolve_live_lines([str(x) for x in raw_lines], ob.elements, ob.frame)
+        results = agent.run_lines(resolved, task="live")
+        return {"ok": all(r["status"] == "ok" for r in results), "results": results}
+    return {"ok": False, "error": f"unknown tool {name}"}
+
+
+# ============================================================================
+# 音频播放器（用于 Gemini Live / OpenAI Realtime 直出的 24kHz PCM 语音）
+# ============================================================================
+
+class _AudioOut:
+    def __init__(self, rate: int = 24000):
+        self.rate = rate
+        self._q: queue.Queue[bytes | None] = queue.Queue()
+        self._stop = threading.Event()
+        self._stream = None
+        self.playing = False
+
+    def start(self):
+        import sounddevice as sd
+        self._stop.clear()
+        self._stream = sd.RawOutputStream(samplerate=self.rate, channels=1, dtype="int16", blocksize=1200)
+        self._stream.start()
+        threading.Thread(target=self._loop, daemon=True, name="live-audio-out").start()
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                chunk = self._q.get(timeout=0.1)
+            except queue.Empty:
+                self.playing = False
+                continue
+            if chunk is None:
+                continue
+            self.playing = True
+            try:
+                if self._stream:
+                    self._stream.write(chunk)
+            except Exception:
+                pass
+
+    def push(self, pcm: bytes):
+        if pcm and not self._stop.is_set():
+            self._q.put(pcm)
+
+    def clear(self):
+        while not self._q.empty():
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                break
+
+    def stop(self):
+        self._stop.set()
+        self.clear()
+        if self._stream:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+
+
+# ============================================================================
+# 1. 免热键持续聆听（VAD）——兼容任意模型（含 Meta Muse / 自定义 API / Ollama）
+# ============================================================================
+
+class VADLiveSession:
+    """持续监听麦克风，自适应能量 VAD 自动检测你开口说话与停顿，
+    说完自动转写并交给主 Agent 执行。无需任何按住热键！"""
+
+    def __init__(self, settings: Settings, agent: Agent, on_transcript: Callable[[str], None]):
+        self.s = settings
+        self.agent = agent
+        self.on_transcript = on_transcript
+        self._stop = threading.Event()
+        self._stream = None
+        self.level = 0.0
+        self.active = False
+
+    def start(self) -> None:
+        if self.active:
+            return
+        self._stop.clear()
+        self.active = True
+        threading.Thread(target=self._run, daemon=True, name="live-vad").start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.active = False
+        self.level = 0.0
+        if self._stream:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+
+    def _run(self) -> None:
+        import sounddevice as sd
+        q: queue.Queue[bytes] = queue.Queue()
+
+        def cb(indata, frames, t, status):
+            q.put(bytes(indata))
+
+        try:
+            self._stream = sd.RawInputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=800, callback=cb)
+            self._stream.start()
+        except Exception as e:  # noqa: BLE001
+            self.agent.emit("error", {"text": f"持续聆听无法打开麦克风：{e}"})
+            self.active = False
+            return
+
+        self.agent.emit("state", {"state": "listening", "text": "持续聆听中，直接说话即可"})
+        noise_floor = 0.012
+        speaking = False
+        speech_buf: list[bytes] = []
+        pre_buf: list[bytes] = []
+        silence_chunks = 0
+
+        while not self._stop.is_set():
+            try:
+                chunk = q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if self.agent.busy:
+                # 执行任务期间忽略环境音，防止自激
+                speaking = False
+                speech_buf.clear()
+                silence_chunks = 0
+                self.level = 0.0
+                continue
+            a = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
+            rms = float(np.sqrt(np.mean(a * a))) / 32768 if a.size else 0.0
+            self.level = 0.6 * self.level + 0.4 * min(1.0, rms * 14)
+            thr = max(0.018, noise_floor * 2.8)
+
+            if not speaking:
+                pre_buf.append(chunk)
+                if len(pre_buf) > 8:  # 保留 400ms 开头
+                    pre_buf.pop(0)
+                if rms > thr:
+                    speaking = True
+                    speech_buf = list(pre_buf)
+                    silence_chunks = 0
+                    self.agent.prefetch()
+                    self.agent.emit("state", {"state": "listening", "text": "正在听你说话…"})
+                else:
+                    noise_floor = 0.96 * noise_floor + 0.04 * rms
+            else:
+                speech_buf.append(chunk)
+                if rms > thr * 0.7:
+                    silence_chunks = 0
+                else:
+                    silence_chunks += 1
+                # 停顿约 0.85 秒（17 个 50ms 块）或连续说超过 18 秒则截断识别
+                if silence_chunks >= 17 or len(speech_buf) >= 360:
+                    pcm = b"".join(speech_buf)
+                    speaking = False
+                    speech_buf = []
+                    silence_chunks = 0
+                    if len(pcm) >= RATE * 2 * 0.45:
+                        self.agent.emit("state", {"state": "thinking", "text": "识别中…"})
+                        try:
+                            text = transcribe(pcm, self.s)
+                            if text:
+                                self.on_transcript(text)
+                            else:
+                                self.agent.emit("state", {"state": "listening", "text": "持续聆听中…"})
+                        except STTError as e:
+                            self.agent.emit("error", {"text": str(e)})
+                        except Exception as e:  # noqa: BLE001
+                            self.agent.emit("error", {"text": f"识别出错：{e}"})
+        self.stop()
+
+
+# ============================================================================
+# 2. Gemini Live WebSocket 全双工（实时语音 + 持续屏幕帧 + 工具调用）
+# ============================================================================
+
+class GeminiLiveSession:
+    DEFAULT_MODEL = "gemini-4-live"
+
+    def __init__(self, settings: Settings, agent: Agent):
+        self.s = settings
+        self.agent = agent
+        self._stop = threading.Event()
+        self.active = False
+        self.level = 0.0
+
+    def start(self) -> None:
+        if self.active:
+            return
+        self._stop.clear()
+        self.active = True
+        threading.Thread(target=lambda: asyncio.run(self._run()), daemon=True, name="gemini-live").start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.active = False
+        self.level = 0.0
+
+    async def _run(self) -> None:
+        from websockets.asyncio.client import connect
+        import sounddevice as sd
+
+        key = get_key("gemini")
+        if not key:
+            self.agent.emit("error", {"text": "Gemini Live 需要 Gemini API Key"})
+            self.active = False
+            return
+        model = (self.s.live_model or self.DEFAULT_MODEL).removeprefix("models/")
+        url = f"wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={key}"
+        out = _AudioOut(24000)
+        screen = capture.ScreenStream(max_edge=1024, fps=1.0)
+        mic_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=32)
+        loop = asyncio.get_running_loop()
+
+        def mic_cb(indata, frames, t, status):
+            b = bytes(indata)
+            a = np.frombuffer(b, dtype=np.int16).astype(np.float32)
+            rms = float(np.sqrt(np.mean(a * a))) / 32768 if a.size else 0.0
+            self.level = 0.6 * self.level + 0.4 * min(1.0, rms * 14)
+            if not out.playing:
+                loop.call_soon_threadsafe(lambda: mic_q.put_nowait(b) if not mic_q.full() else None)
+
+        mic = None
+        try:
+            self.agent.emit("state", {"state": "thinking", "text": f"正在连接 Gemini Live ({model})…"})
+            async with connect(url, ssl=ssl.create_default_context(cafile=certifi.where()), max_size=16 << 20) as ws:
+                setup = {
+                    "setup": {
+                        "model": f"models/{model}",
+                        "generationConfig": {"responseModalities": ["AUDIO"]},
+                        "systemInstruction": {"parts": [{"text": LIVE_SYSTEM}]},
+                        "tools": [{"functionDeclarations": LIVE_TOOLS}],
+                    }
+                }
+                await ws.send(json.dumps(setup))
+                await asyncio.wait_for(ws.recv(), timeout=15)  # setupComplete
+                out.start()
+                screen.start()
+                mic = sd.RawInputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1600, callback=mic_cb)
+                mic.start()
+                self.agent.emit("state", {"state": "listening", "text": "Gemini Live 已连接，直接说话"})
+
+                async def send_audio():
+                    while not self._stop.is_set():
+                        try:
+                            pcm = await asyncio.wait_for(mic_q.get(), timeout=0.2)
+                            await ws.send(json.dumps({
+                                "realtimeInput": {"mediaChunks": [{"mimeType": "audio/pcm;rate=16000", "data": base64.b64encode(pcm).decode()}]}
+                            }))
+                        except asyncio.TimeoutError:
+                            continue
+
+                async def send_screen():
+                    last_t = 0.0
+                    while not self._stop.is_set():
+                        f = screen.latest(max_age=2.0)
+                        if f is not None and f.t > last_t:
+                            last_t = f.t
+                            await ws.send(json.dumps({
+                                "realtimeInput": {"mediaChunks": [{"mimeType": "image/jpeg", "data": base64.b64encode(f.jpeg(70)).decode()}]}
+                            }))
+                        await asyncio.sleep(1.0)
+
+                async def recv_loop():
+                    while not self._stop.is_set():
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=0.5)
+                        except asyncio.TimeoutError:
+                            continue
+                        ev = json.loads(raw)
+                        sc = ev.get("serverContent") or {}
+                        if sc.get("interrupted"):
+                            out.clear()
+                        for part in (sc.get("modelTurn") or {}).get("parts") or []:
+                            inline = part.get("inlineData")
+                            if inline and "audio/pcm" in inline.get("mimeType", ""):
+                                out.push(base64.b64decode(inline["data"]))
+                            elif part.get("text"):
+                                self.agent.emit("say", {"text": part["text"]})
+                        tc = ev.get("toolCall")
+                        if tc:
+                            resps = []
+                            for fc in tc.get("functionCalls") or []:
+                                res = await asyncio.to_thread(_execute_tool, fc["name"], fc.get("args") or {}, self.agent)
+                                resps.append({"id": fc.get("id", ""), "name": fc["name"], "response": res})
+                            await ws.send(json.dumps({"toolResponse": {"functionResponses": resps}}))
+
+                tasks = [asyncio.create_task(send_audio()), asyncio.create_task(send_screen()), asyncio.create_task(recv_loop())]
+                try:
+                    await asyncio.gather(*tasks)
+                finally:
+                    for t in tasks:
+                        t.cancel()
+        except Exception as e:  # noqa: BLE001
+            if not self._stop.is_set():
+                self.agent.emit("error", {"text": f"Gemini Live 断开：{e}"})
+        finally:
+            if mic:
+                try:
+                    mic.stop()
+                    mic.close()
+                except Exception:
+                    pass
+            screen.stop()
+            out.stop()
+            self.active = False
+            self.level = 0.0
+            self.agent.emit("state", {"state": "idle"})
+
+
+# ============================================================================
+# 3. OpenAI Realtime WebSocket 全双工（实时 24kHz 语音 + 画面 + 工具调用）
+# ============================================================================
+
+class OpenAIRealtimeSession:
+    DEFAULT_MODEL = "gpt-realtime-2.1"
+
+    def __init__(self, settings: Settings, agent: Agent):
+        self.s = settings
+        self.agent = agent
+        self._stop = threading.Event()
+        self.active = False
+        self.level = 0.0
+
+    def start(self) -> None:
+        if self.active:
+            return
+        self._stop.clear()
+        self.active = True
+        threading.Thread(target=lambda: asyncio.run(self._run()), daemon=True, name="openai-realtime").start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.active = False
+        self.level = 0.0
+
+    async def _run(self) -> None:
+        from urllib.parse import urlencode
+        from websockets.asyncio.client import connect
+        import sounddevice as sd
+
+        key = get_key("openai")
+        if not key:
+            self.agent.emit("error", {"text": "OpenAI Realtime 需要 OpenAI API Key"})
+            self.active = False
+            return
+        model = self.s.live_model or self.DEFAULT_MODEL
+        base = "https://api.openai.com/v1"
+        url = base.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": model})
+        out = _AudioOut(24000)
+        screen = capture.ScreenStream(max_edge=1024, fps=0.5)
+        mic_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=32)
+        loop = asyncio.get_running_loop()
+
+        def mic_cb(indata, frames, t, status):
+            b = bytes(indata)
+            a = np.frombuffer(b, dtype=np.int16).astype(np.float32)
+            rms = float(np.sqrt(np.mean(a * a))) / 32768 if a.size else 0.0
+            self.level = 0.6 * self.level + 0.4 * min(1.0, rms * 14)
+            if not out.playing:
+                loop.call_soon_threadsafe(lambda: mic_q.put_nowait(b) if not mic_q.full() else None)
+
+        mic = None
+        try:
+            self.agent.emit("state", {"state": "thinking", "text": f"正在连接 OpenAI Realtime ({model})…"})
+            async with connect(url, ssl=ssl.create_default_context(cafile=certifi.where()),
+                               additional_headers={"Authorization": f"Bearer {key}", "OpenAI-Beta": "realtime=v1"},
+                               max_size=16 << 20) as ws:
+                await ws.send(json.dumps({
+                    "type": "session.update",
+                    "session": {
+                        "instructions": LIVE_SYSTEM,
+                        "modalities": ["audio", "text"],
+                        "input_audio_format": "pcm16",
+                        "output_audio_format": "pcm16",
+                        "turn_detection": {"type": "server_vad"},
+                        "tools": [{"type": "function", **t} for t in LIVE_TOOLS],
+                    },
+                }))
+                out.start()
+                screen.start()
+                mic = sd.RawInputStream(samplerate=24000, channels=1, dtype="int16", blocksize=2400, callback=mic_cb)
+                mic.start()
+                self.agent.emit("state", {"state": "listening", "text": "OpenAI Realtime 已连接，直接说话"})
+
+                async def send_audio():
+                    while not self._stop.is_set():
+                        try:
+                            pcm = await asyncio.wait_for(mic_q.get(), timeout=0.2)
+                            await ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode()}))
+                        except asyncio.TimeoutError:
+                            continue
+
+                async def send_screen():
+                    last_t = 0.0
+                    while not self._stop.is_set():
+                        f = screen.latest(max_age=3.0)
+                        if f is not None and f.t > last_t:
+                            last_t = f.t
+                            await ws.send(json.dumps({
+                                "type": "conversation.item.create",
+                                "item": {
+                                    "type": "message", "role": "user",
+                                    "content": [{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.b64encode(f.jpeg(70)).decode()}],
+                                },
+                            }))
+                        await asyncio.sleep(2.5)
+
+                async def recv_loop():
+                    while not self._stop.is_set():
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=0.5)
+                        except asyncio.TimeoutError:
+                            continue
+                        ev = json.loads(raw)
+                        kind = ev.get("type", "")
+                        if kind in ("response.audio.delta", "response.output_audio.delta") and ev.get("delta"):
+                            out.push(base64.b64decode(ev["delta"]))
+                        elif kind == "input_audio_buffer.speech_started":
+                            out.clear()
+                        elif kind == "response.function_call_arguments.done":
+                            try:
+                                args = json.loads(ev.get("arguments") or "{}")
+                            except ValueError:
+                                args = {}
+                            res = await asyncio.to_thread(_execute_tool, ev.get("name", ""), args, self.agent)
+                            await ws.send(json.dumps({
+                                "type": "conversation.item.create",
+                                "item": {"type": "function_call_output", "call_id": ev.get("call_id", ""), "output": json.dumps(res, ensure_ascii=False)},
+                            }))
+                            await ws.send(json.dumps({"type": "response.create"}))
+                        elif kind == "error":
+                            raise RuntimeError(str(ev.get("error")))
+
+                tasks = [asyncio.create_task(send_audio()), asyncio.create_task(send_screen()), asyncio.create_task(recv_loop())]
+                try:
+                    await asyncio.gather(*tasks)
+                finally:
+                    for t in tasks:
+                        t.cancel()
+        except Exception as e:  # noqa: BLE001
+            if not self._stop.is_set():
+                self.agent.emit("error", {"text": f"OpenAI Realtime 断开：{e}"})
+        finally:
+            if mic:
+                try:
+                    mic.stop()
+                    mic.close()
+                except Exception:
+                    pass
+            screen.stop()
+            out.stop()
+            self.active = False
+            self.level = 0.0
+            self.agent.emit("state", {"state": "idle"})
+
+
+def make_live(settings: Settings, agent: Agent, on_transcript: Callable[[str], None]):
+    if settings.live_backend == "gemini-live":
+        return GeminiLiveSession(settings, agent)
+    if settings.live_backend == "openai-realtime":
+        return OpenAIRealtimeSession(settings, agent)
+    return VADLiveSession(settings, agent, on_transcript)

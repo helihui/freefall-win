@@ -20,7 +20,7 @@ from typing import Callable
 from . import capture, instant, uia, win32
 from .commands import ACTING, INK, Command, ParseError, describe, parse
 from .config import Settings, data_dir
-from .executor import Executor
+from .executor import Executor, installed_apps
 from .prompt import build_context, system_prompt
 from .providers import Msg, ProviderError, lines_from, make_provider
 from .safety import SafetyGate
@@ -36,6 +36,7 @@ class Observation:
     hwnd: int
     app: str
     title: str
+    windows: list[str] = field(default_factory=list)
     uia_ms: float = 0.0
     t: float = field(default_factory=time.monotonic)
 
@@ -113,7 +114,8 @@ class Agent:
         els = fut_el.result() if fut_el else []
         uia_ms = (time.perf_counter() - t0) * 1000
         app, title = win32.active_app()
-        return Observation(frame, els, hwnd, app, title, uia_ms)
+        wins = [f"{p}: {t}" if p else t for _h, p, t in win32.list_windows(10)]
+        return Observation(frame, els, hwnd, app, title, wins, uia_ms)
 
     def _fresh_observation(self) -> Observation:
         f = self._prefetch
@@ -209,12 +211,14 @@ class Agent:
             cur = f.from_screen(*win32.cursor_pos())
             el_lines = [self._fmt_el(e, f, space) for e in ob.elements]
             el_lines = [x for x in el_lines if x]
+            use_som = self.s.som_overlay and self.s.effective_format() not in ("gemini-cu", "openai-cu", "anthropic-cu")
             ctx = build_context(task=task, width=f.width, height=f.height, turn=turn, max_turns=max_turns,
                                 app=ob.app, title=ob.title, cursor=self._to_space(cur, f, space) if cur else None,
                                 elements=el_lines, held=self.executor.held_keys, confirmed=confirmed,
-                                feedback=feedback, notes=notes, space=space, mode=mode, history=self.history)
+                                feedback=feedback, notes=notes, space=space, mode=mode, history=self.history,
+                                windows=ob.windows, som=use_som)
             feedback = []
-            images = [f.jpeg()]
+            images = [capture.annotate_som(f, ob.elements) if (use_som and ob.elements) else f.jpeg()]
             if zoom is not None:
                 images.append(zoom)
                 ctx += "\nThe second image is the zoomed region you asked to inspect."
@@ -223,7 +227,12 @@ class Agent:
                 m.images = []
             messages.append(Msg("user", ctx, images))
             messages[:] = messages[-12:]
-            sysp = system_prompt(space, elements=bool(el_lines), guide=mode == "guide")
+            running = win32.running_apps()
+            running_text = "\n".join(f'- {name} | {title[:80]} | {path}' for name, title, path in running[:30]) or "- none"
+            installed_text = "\n".join(f'- {name} | {appid}' for name, appid in installed_apps()[:120]) or "- none"
+            sysp = system_prompt(space, elements=bool(el_lines), guide=mode == "guide",
+                                 role=self.s.system_role, rules=self.s.action_rules,
+                                 running_apps=running_text, installed_apps=installed_text)
 
             # 生产者：流式读模型输出，逐行入队
             q: queue.Queue = queue.Queue()
@@ -398,7 +407,7 @@ class Agent:
             self.emit("target", {"x": pt[0], "y": pt[1], "label": desc})
         self.emit("step", step)
         try:
-            res = self._do(cmd, f, space, el, pt)
+            res = self._do(cmd, f, space, el, pt, focus_pw=focus_pw, feedback=feedback)
         except uia.StaleTarget as e:
             feedback.append(f"{cmd.raw}: stale ({e})")
             res = "stale"
@@ -415,7 +424,7 @@ class Agent:
             confirmed.append(cmd.raw)
         return res if status == "failed" else "ok"
 
-    def _do(self, cmd: Command, f, space, el, pt) -> str:
+    def _do(self, cmd: Command, f, space, el, pt, *, focus_pw: bool = False, feedback: list[str] | None = None) -> str:
         v, a, ex = cmd.verb, cmd.args, self.executor
         if v == "move":
             return ex.move(*pt)
@@ -432,7 +441,7 @@ class Agent:
                 dx, dy = dx * f.width / 1000, dy * f.height / 1000
             return ex.scroll(*pt, dx, dy)
         if v == "type":
-            return ex.type_text(a["text"])
+            return ex.type_text(a["text"], allow_paste=not focus_pw)
         if v == "press":
             return ex.press(a["keys"])
         if v == "hold":
@@ -441,6 +450,17 @@ class Agent:
             return ex.mouse_release() if a["key"] == "mouse" else ex.release(a["key"])
         if v == "open":
             return ex.open(a["target"])
+        if v == "focus_window":
+            return ex.focus_window(a["target"])
+        if v == "clipboard":
+            if a["text"] is None:
+                val = win32.clipboard_get()[:1200]
+                if feedback is not None:
+                    feedback.append(f"Clipboard content: {val!r}")
+                return "ok"
+            if ex.dry:
+                return f"将写入剪贴板 {len(a['text'])} 字符"
+            return "ok" if win32.clipboard_set(a["text"]) else "error: 写入剪贴板失败"
         if v == "el_press":
             if ex.dry:
                 return f"将按下 #{el.id}"
@@ -451,7 +471,7 @@ class Agent:
         if v == "el_type":
             if ex.dry:
                 return f"将在 #{el.id} 输入"
-            if ex.mode == "background" and uia.set_value(el, a["text"]):
+            if ex.mode == "background" and not el.password and uia.set_value(el, a["text"]):
                 return "ok"
             try:
                 uia.focus(el)
@@ -460,13 +480,36 @@ class Agent:
             except Exception:
                 ex.click(*el.center)
             time.sleep(0.05)
-            return ex.type_text(a["text"])
+            return ex.type_text(a["text"], allow_paste=not el.password)
         if v == "el_focus":
             if ex.dry:
                 return "将聚焦"
             uia.focus(el)
             return "ok"
         return f"error: unsupported {v}"
+
+    def run_lines(self, lines: list[str], *, task: str = "live") -> list[dict]:
+        """直接执行一组 Freefall 命令行（供 Live 实时模式和 MCP 服务器调用，走同一套安全门和模式）。"""
+        ob = self.observe()
+        gate = SafetyGate(self.s.mode, self.s.confirmations, task)
+        self.executor.mode = self.s.mode
+        confirmed: list[str] = []
+        feedback: list[str] = []
+        rec = {"steps": []}
+        out = []
+        for raw in lines:
+            try:
+                cmd = parse(raw)
+            except ParseError as e:
+                out.append({"raw": raw, "status": "error", "detail": str(e)})
+                continue
+            if cmd is None:
+                continue
+            res = self._execute(cmd, ob, "pixels", gate, confirmed, feedback, rec)
+            out.append({"raw": raw, "status": res, "feedback": feedback[-1] if feedback else ""})
+            if res in ("denied", "stopped"):
+                break
+        return out
 
     # ------------------------------------------------------------ 坐标与辅助
     @staticmethod

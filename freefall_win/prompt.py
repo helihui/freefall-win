@@ -19,6 +19,8 @@ press KEY[+KEY]           (e.g. press ctrl+l, press enter, press ctrl+shift+t, p
 hold KEY | release KEY    (modifiers only, release what you hold)
 hold mouse [left|right|middle] | release mouse
 open "name"               (open an app, folder, file path or URL: open "Notepad", open "Downloads", open "https://bing.com")
+focus_window "name"       (switch directly to an already-open window by title or process name)
+clipboard ["text"]        (read clipboard when omitted, or copy text to clipboard)
 wait MS                   (max 10000)
 inspect X Y W H           (zoom into a region; you get it next turn)
 say "short reply"         (spoken to the user; use the user's language, keep it brief)
@@ -29,7 +31,7 @@ How to work:
 - Start with the single most useful command immediately; speed matters.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
-- Prefer open "..." to launch apps, folders and websites. Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab, alt+tab to switch apps, ctrl+c / ctrl+v for the clipboard.
+- Prefer the visible UI and its accessibility buttons for app operations; use open "..." only to launch an app when no suitable app is already running. For websites, use the browser only when no suitable local app can do the task.
 - After typing into a search or address box, press enter yourself.
 - Click the center of targets. Never guess coordinates outside the screenshot.
 - Never send, delete, buy, post or submit anything the user did not clearly ask for. Never type destructive cmd or PowerShell commands.
@@ -44,6 +46,7 @@ press #N                  (press a button, link, checkbox, tab, list or menu ite
 type #N "text"            (focus field #N and type into it)
 focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and never miss.
+- If the screenshot has colored #N badges drawn on UI controls (Set-of-Mark), those #N numbers match the element list below — prefer press #N / type #N "text".
 - Use coordinates only for things the list does not have. If an element command fails as stale, use the next turn's list.
 """
 
@@ -75,16 +78,25 @@ point #N "label"          (point at element #N; exact, use it whenever the eleme
 """
 
 
-def system_prompt(space: str = "pixels", *, elements: bool = False, guide: bool = False) -> str:
+def system_prompt(space: str = "pixels", *, elements: bool = False, guide: bool = False,
+                  role: str = "", rules: str = "", running_apps: str = "", installed_apps: str = "") -> str:
     coords = GRID_NOTE if space == "norm1000" else PIXEL_NOTE
     if guide:
-        return _GUIDE.format(coords=coords) + (_GUIDE_ELEMENTS if elements else "")
-    return _ACT.format(coords=coords) + (_ELEMENTS if elements else "")
+        prompt = _GUIDE.format(coords=coords) + (_GUIDE_ELEMENTS if elements else "")
+    else:
+        prompt = _ACT.format(coords=coords) + (_ELEMENTS if elements else "")
+    additions = [text.strip() for text in (role, rules) if text and text.strip()]
+    if running_apps or installed_apps:
+        additions.append("Current running desktop apps:\n" + (running_apps or "- none") +
+                         "\nAvailable local apps (name | launch id):\n" + (installed_apps or "- none") +
+                         "\nFor an app task, reuse a matching running app first; otherwise launch the best matching local app by its exact name with open. Use the web only if no suitable local app exists.")
+    return prompt + ("\n\nUser preferences:\n" + "\n".join(additions) if additions else "")
 
 
 def build_context(*, task: str, width: int, height: int, turn: int, max_turns: int, app: str, title: str,
                   cursor: tuple[int, int] | None, elements: list[str], held: list[str], confirmed: list[str],
-                  feedback: list[str], notes: list[str], space: str, mode: str, history: list[str]) -> str:
+                  feedback: list[str], notes: list[str], space: str, mode: str, history: list[str],
+                  windows: list[str] | None = None, som: bool = False) -> str:
     grid = space == "norm1000"
     lines = [f"{'User asks' if mode == 'guide' else 'Task'}: {task}"]
     if history:
@@ -92,7 +104,10 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
     if notes:
         lines.append("Notes: " + " | ".join(notes[-6:]))
     lines.append(f"Foreground app: {app or 'unknown'}" + (f" — window \"{title[:80]}\"" if title else ""))
-    lines.append(f"Screenshot: {width}x{height} px" + ("; write every X Y on the 0-1000 grid" if grid else ""))
+    if windows:
+        lines.append("Open windows (use focus_window \"...\" to switch): " + " | ".join(windows[:10]))
+    lines.append(f"Screenshot: {width}x{height} px" + ("; write every X Y on the 0-1000 grid" if grid else "")
+                 + ("; colored #N tags on screenshot match the Elements list" if som and elements else ""))
     if cursor is not None:
         lines.append(f"Mouse pointer at: {cursor[0]} {cursor[1]}")
     if elements:

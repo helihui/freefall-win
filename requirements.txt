@@ -7,3 +7,4 @@ sounddevice>=0.4.6
 comtypes>=1.4
 uiautomation>=2.0.20
 pywin32>=306
+websockets>=14.0

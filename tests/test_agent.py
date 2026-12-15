@@ -21,7 +21,7 @@ class FakeExec:
         pass
 
     def __getattr__(self, name):
-        def f(*a):
+        def f(*a, **kw):
             self.calls.append((name, *a))
             return "ok"
         return f
@@ -33,11 +33,13 @@ class FakeProvider:
     def __init__(self, turns):
         self.turns = turns
         self.contexts = []
+        self.system_prompts = []
 
     def warmup(self):
         pass
 
     def stream(self, system, messages, stop):
+        self.system_prompts.append(system)
         self.contexts.append(messages[-1].text)
         t = len(self.contexts) - 1
         for line in self.turns[min(t, len(self.turns) - 1)]:
@@ -50,6 +52,8 @@ def _setup(monkeypatch, settings, turns, confirm=lambda d, r: True):
     monkeypatch.setattr(win32, "foreground_window", lambda: 42)
     monkeypatch.setattr(win32, "window_pid", lambda h: 1)
     monkeypatch.setattr(win32, "active_app", lambda: ("notepad.exe", "无标题"))
+    monkeypatch.setattr(win32, "running_apps", lambda: [("notepad.exe", "无标题", "C:\\Windows\\notepad.exe")])
+    monkeypatch.setattr(A, "installed_apps", lambda: [("记事本", "Microsoft.WindowsNotepad")])
     monkeypatch.setattr(win32, "cursor_pos", lambda: (600, 500))
     monkeypatch.setattr(capture, "capture", lambda m, e=1280: capture.Frame(Image.new("RGB", (1000, 500)), 100, 0, 2000, 1000))
     monkeypatch.setattr(capture, "wait_settled", lambda *a, **k: 0.0)
@@ -89,6 +93,21 @@ def test_pixel_coords_and_done(monkeypatch):
     # 上下文里有元素表与前台应用
     ctx = ag.provider.contexts[0]
     assert '#1 button "发送" @525,262' in ctx and "notepad.exe" in ctx
+
+
+def test_custom_system_prompt_rules(monkeypatch):
+    s = Settings(provider="openai", mode="drive", system_role="Desktop helper",
+                 action_rules="Prefer local apps. Click UI before launching commands.")
+    ag, _, _ = _setup(monkeypatch, s, [['done "ok"']])
+    _run(ag, "完成任务")
+    prompt = ag.provider.system_prompts[0]
+    assert "You are Freefall" in prompt
+    assert "Desktop helper" in prompt
+    assert "Prefer local apps." in prompt
+    assert "Click UI before launching commands." in prompt
+    assert "Current running desktop apps:" in prompt
+    assert "notepad.exe | 无标题 | C:\\Windows\\notepad.exe" in prompt
+    assert "记事本 | Microsoft.WindowsNotepad" in prompt
 
 
 def test_norm1000_space(monkeypatch):
