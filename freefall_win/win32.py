@@ -201,12 +201,40 @@ def set_click_through(hwnd: int) -> None:
     user32.SetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE, style | 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080)
 
 
-def bring_to_front(hwnd: int) -> None:
+def bring_to_front(hwnd: int) -> bool:
+    """尽量绕过 Windows 前台锁，将目标窗口真正置前并返回是否成功。"""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return False
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     else:
         user32.ShowWindow(hwnd, 5)  # SW_SHOW
-    user32.SetForegroundWindow(hwnd)
+    fg = user32.GetForegroundWindow()
+    if fg == hwnd:
+        return True
+    cur_tid = kernel32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
+    attached_fg = False
+    attached_tgt = False
+    try:
+        if fg_tid and fg_tid != cur_tid:
+            attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        if tgt_tid and tgt_tid != cur_tid:
+            attached_tgt = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        if user32.GetForegroundWindow() != hwnd:
+            # Windows 允许持有 Alt 按键状态的进程切换前台
+            user32.keybd_event(0x12, 0, 0, 0)
+            user32.SetForegroundWindow(hwnd)
+            user32.keybd_event(0x12, 0, 2, 0)
+    finally:
+        if attached_tgt:
+            user32.AttachThreadInput(cur_tid, tgt_tid, False)
+        if attached_fg:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+    return user32.GetForegroundWindow() == hwnd
 
 
 def list_windows(limit: int = 20) -> list[tuple[int, str, str]]:

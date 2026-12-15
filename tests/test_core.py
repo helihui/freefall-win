@@ -84,6 +84,7 @@ def test_safety():
     assert g.check(parse("press shift+delete")).action == "confirm"
     assert g.check(parse("click 1 2"), target_name="发送").action == "confirm"
     assert g.check(parse("click 1 2"), target_name="Send").action == "confirm"
+    assert g.check(parse("click 1 2"), target_name="Codex 构建、调试和发布").action == "allow"
     assert g.check(parse("click 1 2"), target_name="搜索").action == "allow"
     assert g.check(parse('type "pw"'), focus_password=True).action == "confirm"
     assert g.check(parse('type "a\\nb"'), focus_role="document").action == "allow"

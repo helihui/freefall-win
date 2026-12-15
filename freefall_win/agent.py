@@ -21,8 +21,8 @@ from . import capture, instant, uia, win32
 from .commands import ACTING, INK, Command, ParseError, describe, parse
 from .config import Settings, data_dir
 from .executor import Executor, installed_apps
-from .prompt import build_context, system_prompt
-from .providers import Msg, ProviderError, lines_from, make_provider
+from .prompt import INTENT_PROMPT, build_context, build_intent_context, system_prompt
+from .providers import Demo, Msg, Provider, ProviderError, lines_from, make_provider
 from .safety import SafetyGate
 
 EventFn = Callable[[str, dict], None]
@@ -200,6 +200,20 @@ class Agent:
         messages: list[Msg] = []
         zoom = None
         empty_turns = 0
+        plan_text = ""
+        last_turn_raw = ""
+        repeat_turns = 0
+
+        # 前置 AI 意图理解与任务拆解（纯文本、无截图、极快），先搞懂用户真正要干什么再动手
+        if (self.s.intent_planning and mode != "guide"
+                and isinstance(provider, Provider) and not isinstance(provider, Demo)
+                and self.s.effective_format() not in ("gemini-cu", "openai-cu", "anthropic-cu")):
+            self.emit("state", {"state": "thinking", "text": "正在理解你的指令…"})
+            plan_text = self._understand_intent(task, provider)
+            if plan_text:
+                first_line = next((x.strip() for x in plan_text.splitlines() if x.strip()), "")
+                if first_line:
+                    self.emit("step", {"text": f"已理解：{first_line[:60]}", "raw": "plan", "status": "ok"})
 
         for turn in range(1, max_turns + 1):
             if self.stop.is_set():
@@ -216,7 +230,7 @@ class Agent:
                                 app=ob.app, title=ob.title, cursor=self._to_space(cur, f, space) if cur else None,
                                 elements=el_lines, held=self.executor.held_keys, confirmed=confirmed,
                                 feedback=feedback, notes=notes, space=space, mode=mode, history=self.history,
-                                windows=ob.windows, som=use_som)
+                                windows=ob.windows, som=use_som, plan=plan_text)
             feedback = []
             images = [capture.annotate_som(f, ob.elements) if (use_som and ob.elements) else f.jpeg()]
             if zoom is not None:
@@ -303,6 +317,13 @@ class Agent:
                     return None
 
             raw_text = "\n".join(raw)
+            if raw_text and raw_text == last_turn_raw:
+                repeat_turns += 1
+                if repeat_turns >= 1:
+                    feedback.append(f"You already ran {raw_text!r} with no progress. Do NOT repeat the same command; inspect the current screenshot and try a different action or finish.")
+            else:
+                last_turn_raw = raw_text
+                repeat_turns = 0
             messages.append(Msg("assistant", raw_text or "(no commands)"))
             t_end = time.perf_counter()
             self._log("runs.jsonl", {
@@ -451,7 +472,10 @@ class Agent:
         if v == "open":
             return ex.open(a["target"])
         if v == "focus_window":
-            return ex.focus_window(a["target"])
+            res = ex.focus_window(a["target"])
+            if res == "ok" and feedback is not None:
+                feedback.append(f"Window {a['target']!r} is now focused; do not call focus_window again, proceed with the next UI action.")
+            return res
         if v == "clipboard":
             if a["text"] is None:
                 val = win32.clipboard_get()[:1200]
@@ -471,15 +495,22 @@ class Agent:
         if v == "el_type":
             if ex.dry:
                 return f"将在 #{el.id} 输入"
-            if ex.mode == "background" and not el.password and uia.set_value(el, a["text"]):
-                return "ok"
+            if ex.mode == "background" and not el.password:
+                try:
+                    if uia.set_value(el, a["text"]):
+                        return "ok"
+                except Exception:
+                    pass
+            # 对 Electron / ChatGPT / 浏览器富文本框，直接点击中心聚焦最稳妥
+            clicked = False
             try:
                 uia.focus(el)
-            except uia.StaleTarget:
-                raise
             except Exception:
                 ex.click(*el.center)
-            time.sleep(0.05)
+                clicked = True
+            if not clicked and ex.mode == "drive":
+                ex.click(*el.center)
+            time.sleep(0.08)
             return ex.type_text(a["text"], allow_paste=not el.password)
         if v == "el_focus":
             if ex.dry:
@@ -487,6 +518,17 @@ class Agent:
             uia.focus(el)
             return "ok"
         return f"error: unsupported {v}"
+
+    def _understand_intent(self, task: str, provider: Provider) -> str:
+        """前置纯文本意图理解：清理口语标点、识别目标应用/精确输入文本/是否提交、拆解为清晰步骤。"""
+        try:
+            wins = [f"{p}: {t}" if p else t for _h, p, t in win32.list_windows(12)]
+            apps = [name for name, _aid in installed_apps()[:40]]
+            ctx = build_intent_context(task, wins, apps)
+            out = "".join(provider.stream(INTENT_PROMPT, [Msg("user", ctx)], self.stop)).strip()
+            return out[:800]
+        except Exception:
+            return ""
 
     def run_lines(self, lines: list[str], *, task: str = "live") -> list[dict]:
         """直接执行一组 Freefall 命令行（供 Live 实时模式和 MCP 服务器调用，走同一套安全门和模式）。"""

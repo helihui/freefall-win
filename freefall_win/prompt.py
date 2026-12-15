@@ -93,12 +93,36 @@ def system_prompt(space: str = "pixels", *, elements: bool = False, guide: bool 
     return prompt + ("\n\nUser preferences:\n" + "\n".join(additions) if additions else "")
 
 
+INTENT_PROMPT = """You are the intent-understanding and planning layer for Freefall (a Windows desktop agent).
+The user's raw instruction may be spoken, brief, or have messy punctuation (e.g. "打开codex，，输入提示词：：生成一张图片猫").
+Analyze the user's true intent using the currently open windows and installed apps, then output a concise, unambiguous execution plan in plain text (at most 5 short lines, no markdown fences):
+
+Goal: <clear one-line goal>
+Exact text to type: <exact text to enter with stray colons/fillers removed, or "none">
+Submit after typing: <yes / no — "no" if the user only asked to type/enter a prompt; "yes" if they asked to send/search/run>
+Steps:
+1. <step 1: specify which running window to focus or app to open, and any mode/tab switch inside it>
+2. <step 2: specify where to click/focus and the exact text to type>
+3. <step 3: verify the result on screen and finish>
+"""
+
+
+def build_intent_context(task: str, windows: list[str], installed: list[str]) -> str:
+    lines = [f"Raw user instruction: {task}"]
+    lines.append("Currently open windows: " + (" | ".join(windows[:12]) if windows else "none"))
+    if installed:
+        lines.append("Installed local apps (subset): " + ", ".join(installed[:40]))
+    return "\n".join(lines)
+
+
 def build_context(*, task: str, width: int, height: int, turn: int, max_turns: int, app: str, title: str,
                   cursor: tuple[int, int] | None, elements: list[str], held: list[str], confirmed: list[str],
                   feedback: list[str], notes: list[str], space: str, mode: str, history: list[str],
-                  windows: list[str] | None = None, som: bool = False) -> str:
+                  windows: list[str] | None = None, som: bool = False, plan: str = "") -> str:
     grid = space == "norm1000"
     lines = [f"{'User asks' if mode == 'guide' else 'Task'}: {task}"]
+    if plan:
+        lines.append("Understood intent & plan (follow this closely):\n" + plan)
     if history:
         lines.append("Earlier in this conversation (oldest first): " + " | ".join(history[-6:]))
     if notes:

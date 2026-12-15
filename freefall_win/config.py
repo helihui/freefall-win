@@ -94,6 +94,7 @@ class Settings:
     image_max: int = 1280
     use_elements: bool = True
     som_overlay: bool = True        # Set-of-Mark：在发给模型的截图副本上画 #N 编号，大幅提升点击准确率
+    intent_planning: bool = True    # 执行前先用 AI 理解用户口语并拆解步骤
     user_takeover: bool = True      # 驾驶/演练模式下，你一动鼠标键盘就停
     live_backend: str = "vad"       # vad | gemini-live | openai-realtime
     live_model: str = ""            # 留空用默认（gemini-4-live / gpt-realtime-2.1）

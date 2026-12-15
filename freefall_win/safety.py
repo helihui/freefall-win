@@ -31,12 +31,17 @@ DENY_WIN = re.compile(
           | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
         )""", re.I | re.X)
 
+# 高风险按钮/菜单名：仅当目标名本身是简短动作词，或以高风险动词开头时才拦截，
+# 避免误伤「Codex 构建、调试和发布」「发布说明」这类应用/模式导航项。
 RISKY_TARGET = re.compile(
-    r"(\bsend\b|\bsubmit\b|\bpost\b|\bpublish\b|\btweet\b|\breply all\b|\bdelete\b|\bremove\b|"
-    r"\bpay\b|\bpayment\b|\bpurchase\b|\bbuy\b|\bcheckout\b|place order|\btransfer\b|\buninstall\b|"
-    r"\berase\b|\bempty trash\b|\bwipe\b|\bformat\b|"
-    r"发送|发表|发布|提交|删除|移除|彻底删除|清空|支付|付款|购买|立即购买|下单|结算|转账|确认支付|卸载|格式化|退款)",
-    re.I)
+    r"^(?:确认|立即|永久|彻底|一键|确定)?\s*"
+    r"(?:send(?:\s+message|\s+email|\s+now)?|submit|post|publish|tweet|reply\s+all|"
+    r"delete(?:\s+all|\s+forever)?|remove|pay(?:\s+now)?|payment|purchase|buy(?:\s+now)?|"
+    r"checkout|place\s+order|transfer|uninstall|erase|empty\s+trash|wipe|format|"
+    r"发送|发表|发布|提交|删除|移除|彻底删除|清空|支付|付款|购买|下单|结算|转账|卸载|格式化|退款)"
+    r"(?:\s*(?:消息|邮件|订单|文件|内容|评论|帖子|now|all))?$",
+    re.I,
+)
 SEND_TASK = re.compile(
     r"(\bsend\b|\bemail\b|\bmessage\b|\breply\b|\bpost\b|\bpay\b|\bbuy\b|\border\b|\bsubmit\b|"
     r"发送|发给|发消息|回复|发布|支付|付款|购买|下单|提交|转账)", re.I)

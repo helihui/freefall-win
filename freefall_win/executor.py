@@ -137,12 +137,13 @@ class Executor:
         with self._restore_after():
             self._goto(x, y)
             time.sleep(0.03)
-            evs = []
             for _ in range(count):
-                evs += [_mouse(down), _mouse(up)]
-            self._inject(evs)
-            self._mark()
-            time.sleep(0.02)
+                self._inject([_mouse(down)])
+                time.sleep(0.015)
+                self._inject([_mouse(up)])
+                if count > 1:
+                    time.sleep(0.03)
+            time.sleep(0.06)  # 给 Electron/浏览器输入框完成聚焦的时间
         return "ok"
 
     def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left") -> str:
@@ -206,14 +207,14 @@ class Executor:
     def type_text(self, text: str, *, allow_paste: bool = True) -> str:
         if self.dry:
             return f"将输入 {len(text)} 个字符"
-        # 中文或较长文本优先走剪贴板粘贴（更快、不丢字、兼容微信/Electron/浏览器），贴完还原原剪贴板
-        if allow_paste and (len(text) > 16 or any(ord(c) > 127 for c in text)):
+        # 中文或较长文本优先走剪贴板粘贴（更快、不丢字、兼容微信/Electron/ChatGPT/浏览器）
+        if allow_paste and (len(text) > 12 or any(ord(c) > 127 for c in text)):
             old = win32.clipboard_get()
             if win32.clipboard_set(text):
-                time.sleep(0.02)
+                time.sleep(0.05)
                 self.press(["ctrl", "v"])
-                time.sleep(0.08)
-                if old:
+                time.sleep(0.28)  # 给 Electron/Chromium 异步读取剪贴板的充足时间
+                if old and old != text and win32.clipboard_get() == text:
                     win32.clipboard_set(old)
                 return "ok"
         chunk: list[INPUT] = []
@@ -242,12 +243,24 @@ class Executor:
             return f"将按下 {'+'.join(combo)}"
         mods = [k for k in combo if k in K.MODIFIERS and k not in self.held_keys]
         main = [k for k in combo if k not in K.MODIFIERS]
+        # 组合键分步发送：Electron/Chromium 常忽略同一微秒内的 Ctrl+V/Ctrl+A
+        if mods and main:
+            for m in mods:
+                self._inject([_key(K.VK[m], False, m in K.EXTENDED)])
+            time.sleep(0.025)
+            for k in main:
+                self._inject([_key(K.VK[k], False, k in K.EXTENDED)])
+                time.sleep(0.015)
+                self._inject([_key(K.VK[k], True, k in K.EXTENDED)])
+            time.sleep(0.025)
+            for m in reversed(mods):
+                self._inject([_key(K.VK[m], True, m in K.EXTENDED)])
+            return "ok"
         evs = [_key(K.VK[m], False, m in K.EXTENDED) for m in mods]
         for k in main:
             evs += [_key(K.VK[k], False, k in K.EXTENDED), _key(K.VK[k], True, k in K.EXTENDED)]
         evs += [_key(K.VK[m], True, m in K.EXTENDED) for m in reversed(mods)]
         self._inject(evs)
-        self._mark()
         return "ok"
 
     def hold(self, key: str) -> str:
@@ -315,6 +328,7 @@ class Executor:
         if not hit:
             return f"error: 找不到标题或进程含「{target}」的窗口"
         self._mark()
+        time.sleep(0.15)
         return "ok"
 
 
