@@ -37,6 +37,12 @@ _SHORTCUTS = {
     "锁屏": "win+l", "任务视图": "win+tab", "打开开始菜单": "win", "开始菜单": "win",
     "放大": "ctrl+=", "缩小": "ctrl+-", "恢复缩放": "ctrl+0", "下一个标签": "ctrl+tab", "下一个标签页": "ctrl+tab",
     "上一个标签": "ctrl+shift+tab", "上一个标签页": "ctrl+shift+tab",
+    "关闭这个窗口": "alt+f4", "关闭当前窗口": "alt+f4", "关闭当前标签": "ctrl+w", "关闭这个标签": "ctrl+w",
+    "新建对话": "ctrl+shift+o", "清空输入框": "ctrl+a+backspace", "清屏": "ctrl+l",
+    "保存文件": "ctrl+s", "另存为": "ctrl+shift+s", "打开文件": "ctrl+o", "新建文件": "ctrl+n",
+    "最大化窗口": "win+up", "最小化窗口": "win+down", "切换上一个窗口": "alt+tab", "切换应用": "alt+tab",
+    "网页刷新": "f5", "网页后退": "alt+left", "网页前进": "alt+right", "上一首": "prevtrack", "下一首": "nexttrack",
+    "暂停播放": "playpause", "继续播放": "playpause", "静音": "mute", "调大音量": "volumeup", "调小音量": "volumedown",
     # English
     "copy": "ctrl+c", "paste": "ctrl+v", "cut": "ctrl+x", "undo": "ctrl+z", "redo": "ctrl+y", "select all": "ctrl+a",
     "save": "ctrl+s", "refresh": "f5", "reload": "f5", "go back": "alt+left", "back": "alt+left", "go forward": "alt+right",

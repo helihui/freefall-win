@@ -159,10 +159,10 @@ class Agent:
         clip = (mon.left, mon.top, mon.width, mon.height)
         priv_pats = [x.strip() for x in (self.s.privacy_apps or "").split(",") if x.strip()]
         is_priv = bool(hwnd and not ours and priv_pats and win32.is_privacy_window(hwnd, priv_pats))
-        fut_el = None
+        # 全并行：UIA 元素、窗口列表、截屏同步开工，节省 20~50ms 串行开销
+        fut_el = self._pool.submit(uia.elements, hwnd, clip) if (self.s.use_elements and hwnd and not ours and not is_priv) else None
+        fut_wins = self._pool.submit(win32.list_windows, 10)
         t0 = time.perf_counter()
-        if self.s.use_elements and hwnd and not ours and not is_priv:
-            fut_el = self._pool.submit(uia.elements, hwnd, clip)
         frame = capture.capture(mon, self.s.image_max)
         if priv_pats:
             frame = capture.mask_privacy(frame, win32.privacy_rects(priv_pats))
@@ -171,7 +171,7 @@ class Agent:
         app, title = win32.active_app()
         if hwnd and not ours and app and app != "Freefall" and title:
             self.emit("window", {"hwnd": hwnd, "title": title})
-        wins = [f"{p}: {t}" if p else t for _h, p, t in win32.list_windows(10)]
+        wins = [f"{p}: {t}" if p else t for _h, p, t in fut_wins.result()]
         return Observation(frame, els, hwnd, app, title, wins, uia_ms)
 
     def _fresh_observation(self) -> Observation:
@@ -202,6 +202,12 @@ class Agent:
             if time.monotonic() - self.history_t > 900:
                 self.history.clear()
             if (not utterances or len(utterances) <= 1) and self._try_instant(text, pointer, record):
+                record["ok"] = True
+                if gen == self._gen:
+                    self._pending_utterances.clear()
+                    self._recent_steps.clear()
+                return
+            if self.s.workflow_memory and mode not in ("dry-run", "guide") and self._try_memory_fast(full_task, record):
                 record["ok"] = True
                 if gen == self._gen:
                     self._pending_utterances.clear()
@@ -272,6 +278,32 @@ class Agent:
         ms = (time.perf_counter() - t0) * 1000
         record["summary"] = "即时命令：" + "; ".join(lines)
         self.emit("done", {"text": f"{describe(parse(lines[0]))}（即时，{ms:.0f}ms）"})
+        return True
+
+    def _try_memory_fast(self, task: str, record: dict) -> bool:
+        """命中确定性技能记忆时秒级直通，跳过大模型调用。"""
+        app_now, _ = win32.active_app()
+        lines = memory.fast_replay(task, app_now)
+        if not lines:
+            return False
+        ob = self._fresh_observation()
+        gate = SafetyGate(self.s.mode, self.s.confirmations, task, full_access=self.s.full_access)
+        self.emit("state", {"state": "working", "text": "技能记忆极速执行"})
+        t0 = time.perf_counter()
+        confirmed: list[str] = []
+        feedback: list[str] = []
+        for raw in lines:
+            if self.stop.is_set():
+                return False
+            cmd = parse(raw)
+            if cmd is None:
+                continue
+            res = self._execute(cmd, ob, "pixels", gate, confirmed, feedback, record)
+            if res in ("denied", "stale", "error", "stopped"):
+                return False
+        ms = (time.perf_counter() - t0) * 1000
+        record["summary"] = f"极速复用记忆（{ms:.0f}ms）"
+        self.emit("done", {"text": f"已完成（技能极速复用，{ms:.0f}ms）"})
         return True
 
     def _plan_loop(self, task: str, mode: str, record: dict, *,
@@ -533,19 +565,19 @@ class Agent:
             res = self._do(cmd, f, space, el, pt, focus_pw=focus_pw, feedback=feedback)
             # 动作后即时验证与自动降级纠错
             if verify and res == "ok" and before_patch is not None:
-                time.sleep(0.08)
+                time.sleep(0.035)
                 after_patch = capture.grab_patch(*pt)
                 changed = (win32.foreground_window() != before_hwnd) or capture.patch_changed(before_patch, after_patch)
                 if not changed:
                     if v == "el_press" and el is not None:
                         ex.click(*el.center)
-                        time.sleep(0.08)
+                        time.sleep(0.04)
                         changed = (win32.foreground_window() != before_hwnd) or capture.patch_changed(before_patch, capture.grab_patch(*pt))
                     elif v == "el_type" and el is not None and not el.password:
                         ex.click(*el.center)
-                        time.sleep(0.06)
+                        time.sleep(0.03)
                         ex.type_text(a["text"], allow_paste=True)
-                        time.sleep(0.08)
+                        time.sleep(0.04)
                         changed = capture.patch_changed(before_patch, capture.grab_patch(*pt))
                     if not changed:
                         feedback.append(f"{cmd.raw}: executed but no visible UI change detected at target")
@@ -586,9 +618,9 @@ class Agent:
         if v == "type":
             if self.s.input_mode == "replace" and not focus_pw:
                 ex.press(["ctrl", "a"])
-                time.sleep(0.03)
+                time.sleep(0.012)
                 ex.press(["backspace"])
-                time.sleep(0.03)
+                time.sleep(0.012)
             return ex.type_text(a["text"], allow_paste=not focus_pw)
         if v == "press":
             return ex.press(a["keys"])
@@ -642,16 +674,16 @@ class Agent:
                 clicked = True
             if not clicked and ex.mode == "drive":
                 ex.click(*el.center)
-            time.sleep(0.06)
+            time.sleep(0.025)
             if not el.password:
                 if replace:
                     ex.press(["ctrl", "a"])
-                    time.sleep(0.03)
+                    time.sleep(0.012)
                     ex.press(["backspace"])
-                    time.sleep(0.03)
+                    time.sleep(0.012)
                 else:
                     ex.press(["ctrl", "end"])
-                    time.sleep(0.02)
+                    time.sleep(0.01)
             return ex.type_text(a["text"], allow_paste=not el.password)
         if v == "el_focus":
             if ex.dry:

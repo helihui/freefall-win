@@ -104,3 +104,25 @@ def clear() -> int:
     n = len(rows)
     save_all([])
     return n
+
+
+_DETERMINISTIC_VERBS = ("open ", "focus_window ", "press ", "type ", "wait ", "web open ")
+
+
+def fast_replay(task: str, current_app: str = "") -> list[str] | None:
+    """对于与历史成功经验极高度匹配（>=0.90）且完全由确定性命令（不依赖易变像素或 #N 编号）构成的流程，
+    直接秒级直通复用，省去一次完整大模型调用（<10ms 完成）。"""
+    rows = load_all()
+    if not rows or not task.strip():
+        return None
+    best = None
+    best_sc = 0.0
+    for r in rows:
+        sc = _similarity(task, r.get("task", ""))
+        if sc >= 0.90 and sc > best_sc:
+            steps = r.get("steps") or []
+            if steps and all(s.startswith(_DETERMINISTIC_VERBS) for s in steps):
+                if not r.get("app") or not current_app or r.get("app").lower() == current_app.lower() or steps[0].startswith(("open ", "focus_window ", "web open ")):
+                    best = steps
+                    best_sc = sc
+    return list(best) if best else None

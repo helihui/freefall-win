@@ -94,7 +94,7 @@ class Settings:
     full_access: bool = False       # 允许完全访问：跳过所有高风险确认和命令拦截（请仅对可信任务开启）
     input_mode: str = "append"      # append(输入框有内容时默认追加) | replace(清空后放入内容)
     max_turns: int = 25
-    image_max: int = 1024
+    image_max: int = 896
     use_elements: bool = True
     som_overlay: bool = True        # Set-of-Mark：在发给模型的截图副本上画 #N 编号，大幅提升点击准确率
     intent_planning: bool = True    # 执行前先用 AI 理解用户口语并拆解步骤

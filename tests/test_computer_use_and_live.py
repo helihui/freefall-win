@@ -239,3 +239,17 @@ def test_fast_utterance_merge_and_next_suggestions():
     assert c.verb == "next" and c.args["items"] == ["立即发送", "润色提示词", "清空重来"]
     sugs = intent_fast.suggest_next(task="输入提示词", app="ChatGPT.exe", confirmed=['type #6 "生成猫"'])
     assert len(sugs) == 3 and "发送" in sugs[0]
+
+
+def test_memory_fast_replay_and_new_instant(tmp_path, monkeypatch):
+    from freefall_win import instant, memory
+    monkeypatch.setattr(memory, "_mem_file", lambda: tmp_path / "memory.json")
+    memory.record_success("打开记事本写早安", "notepad.exe", ['open "notepad"', 'type "早安"'], "ok")
+    assert memory.fast_replay("打开记事本写早安", "notepad.exe") == ['open "notepad"', 'type "早安"']
+    # 含易变坐标/控件编号的不走盲目直通
+    memory.record_success("点按钮", "app.exe", ["click 100 200"], "ok")
+    assert memory.fast_replay("点按钮", "app.exe") is None
+    # 新增高频即时命令
+    assert instant.match("关闭这个窗口").keys == ("alt", "f4")
+    assert instant.match("清空输入框").keys == ("ctrl", "a", "backspace")
+    assert instant.match("新建对话").keys == ("ctrl", "shift", "o")
