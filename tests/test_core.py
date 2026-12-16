@@ -99,3 +99,20 @@ def test_safety():
 def test_lines_from_stream():
     chunks = ["cli", "ck 1 2\npre", "ss ent", "er\n", "done \"ok\""]
     assert list(lines_from(iter(chunks))) == ["click 1 2", "press enter", 'done "ok"']
+
+
+def test_resolve_open_local_before_web(monkeypatch):
+    from freefall_win import executor
+    fake_apps = [
+        ("chatgpt", "Chrome._crx_afghpkfhdbmnkimbbfokcefleb"),
+        ("ChatGPT", "OpenAI.Codex_2p2nqsd0c76g0!App"),
+        ("Codex 一键安装器", "cn.feelo.top.codex-setup"),
+        ("百度网盘", "C:\\BaiduNetdisk\\BaiduNetdisk.exe"),
+    ]
+    monkeypatch.setattr(executor, "start_apps", lambda refresh=False: fake_apps)
+    assert executor.resolve_open("ChatGPT") == ("app", "OpenAI.Codex_2p2nqsd0c76g0!App")
+    assert executor.resolve_open("Codex") == ("app", "OpenAI.Codex_2p2nqsd0c76g0!App")
+    assert executor.resolve_open("本地的 Codex") == ("app", "OpenAI.Codex_2p2nqsd0c76g0!App")
+    assert executor.resolve_open("ChatGPT 网页版") == ("url", "https://chatgpt.com")
+    assert executor.resolve_open("百度") == ("url", "https://www.baidu.com")
+    assert executor.resolve_open("百度网盘") == ("app", "C:\\BaiduNetdisk\\BaiduNetdisk.exe")

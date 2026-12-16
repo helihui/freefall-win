@@ -304,7 +304,9 @@ class Executor:
             return f"error: 找不到「{target}」"
         if self.dry:
             return f"将打开 {arg}"
-        if how == "url":
+        if how == "window":
+            win32.focus_window_by_name(arg)
+        elif how == "url":
             webbrowser.open(arg)
         elif how == "path":
             os.startfile(arg)
@@ -421,32 +423,71 @@ def _norm(s: str) -> str:
     return re.sub(r"[\s\-_.]+", "", s.lower())
 
 
+def _match_local_app(target: str, apps: list[tuple[str, str]], *, exact_only: bool = False) -> str | None:
+    """在已安装的本地应用中匹配最佳 AppID：
+    - 优先真正的本地桌面 App，降权 Chrome/Edge PWA 网页快捷方式（_crx_）和安装器/皮肤等附属工具
+    - 同时匹配应用名与 AppID（如 'Codex' -> OpenAI.Codex_...!App）"""
+    n = _norm(target)
+    if not n:
+        return None
+    best: tuple[int, str] | None = None
+    for name, appid in apps:
+        nn = _norm(name)
+        aid_low = appid.lower()
+        is_pwa = "_crx_" in aid_low or aid_low.startswith(("chrome.", "msedge."))
+        is_aux = any(w in name.lower() or w in aid_low for w in ("安装器", "setup", "uninstall", "skin", "proxy"))
+        score = 0
+        if nn == n:
+            score = 100
+        elif re.search(rf"(?:^|[._\-]){re.escape(n)}(?:[._\-!]|$)", aid_low):
+            # AppID 精确段命中，例如 OpenAI.Codex_2p2nqsd0c76g0!App 命中 codex
+            score = 92
+        elif not exact_only and nn.startswith(n):
+            score = 75
+        elif not exact_only and n in nn:
+            score = 60
+        else:
+            continue
+        if is_pwa:
+            score -= 50
+        if is_aux:
+            score -= 35
+        if best is None or score > best[0]:
+            best = (score, appid)
+    return best[1] if (best and best[0] > 0) else None
+
+
 def resolve_open(target: str) -> tuple[str, str]:
+    """严格优先级：显式URL -> 显式网页请求 -> 本地路径/文件夹 -> 系统程序 -> 已打开桌面窗口 -> 本地已安装桌面App -> 内置网站 -> 开始菜单。"""
     t = target.strip().strip('"').strip()
     if not t:
         return "none", ""
     low = t.lower()
-    if re.match(r"^(https?://|www\.)", low) or re.match(r"^[\w-]+(\.[\w-]+)+(/\S*)?$", low) and " " not in low and "." in low and not os.path.exists(t):
+    # 1. 明确的网址
+    if re.match(r"^(https?://|www\.)", low) or (
+        re.match(r"^[\w-]+(\.[\w-]+)+(/\S*)?$", low) and " " not in low and "." in low and not os.path.exists(t)
+    ):
         return "url", t if low.startswith("http") else "https://" + t
-    if low in _SITES:
-        return "url", _SITES[low]
+    # 2. 用户明确要求网页版（如 "chatgpt 网页版"）
+    want_web = bool(re.search(r"(网页版?|网站|官网|\bweb\b)", low))
+    clean_name = re.sub(r"(本地的?|桌面版?|客户端|网页版?|网站|官网|\bweb\b|\bdesktop\b|\blocal\b)", "", low).strip() or low
+    if want_web and clean_name in _SITES:
+        return "url", _SITES[clean_name]
+    # 3. 本地路径 / 系统文件夹
     p = os.path.expandvars(os.path.expanduser(t))
     if os.path.exists(p):
         return "path", p
-    key = re.sub(r"(文件夹|目录|folder)$", "", low).strip()
+    key = re.sub(r"(文件夹|目录|folder)$", "", clean_name).strip()
     if key in _FOLDERS:
         return "path", str(Path.home() / _FOLDERS[key])
-    if low in _EXES:
-        return "exe", _EXES[low]
-    apps = start_apps()
-    n = _norm(t)
-    best = None
-    for name, appid in apps:
-        nn = _norm(name)
-        if nn == n:
-            return "app", appid
-        if best is None and (nn.startswith(n) or n in nn):
-            best = appid
-    if best:
-        return "app", best
-    return "search", t
+    # 4. 常用系统程序
+    if clean_name in _EXES:
+        return "exe", _EXES[clean_name]
+    # 5. 已安装本地桌面 App（原生优先于 Chrome PWA 和网页 _SITES；若名字在内置网站表里，需精确命中本地 App 才优先）
+    appid = _match_local_app(clean_name, start_apps(), exact_only=clean_name in _SITES)
+    if appid:
+        return "app", appid
+    # 6. 本地没有对应桌面 App 时，再匹配内置常见网站
+    if clean_name in _SITES:
+        return "url", _SITES[clean_name]
+    return "search", clean_name
