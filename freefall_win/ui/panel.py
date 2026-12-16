@@ -22,6 +22,7 @@ class Panel(QWidget):
     mode_changed = Signal(str)
     full_access_toggled = Signal(bool)
     settings_clicked = Signal()
+    guide_clicked = Signal()
     mic_clicked = Signal()
     live_toggled = Signal(bool)
 
@@ -60,6 +61,8 @@ class Panel(QWidget):
             "QPushButton:checked { background: rgba(239,68,68,215); border: 1px solid #f87171; color: #fff; font-weight: 600; }"
         )
         self.perm_btn.toggled.connect(self.full_access_toggled)
+        guide = QPushButton("?", objectName="Icon", toolTip="使用引导教程")
+        guide.clicked.connect(self.guide_clicked)
         gear = QPushButton("⚙", objectName="Icon", toolTip="设置")
         gear.clicked.connect(self.settings_clicked)
         close = QPushButton("✕", objectName="Icon", toolTip="收起 (Esc)")
@@ -69,6 +72,7 @@ class Panel(QWidget):
         head.addWidget(self.status, 1)
         head.addWidget(self.perm_btn)
         head.addWidget(self.live_btn)
+        head.addWidget(guide)
         head.addWidget(gear)
         head.addWidget(close)
         lay.addLayout(head)

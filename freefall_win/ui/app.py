@@ -18,6 +18,7 @@ from ..live import make_live
 from ..voice import Recorder, Speaker, STTError, transcribe
 from . import theme
 from .overlay import Overlay
+from .onboarding_dialog import OnboardingDialog
 from .panel import ConfirmPill, Panel
 from .settings_dialog import SettingsDialog
 
@@ -70,6 +71,7 @@ class FreefallApp:
         self.panel.mode_changed.connect(self.set_mode)
         self.panel.full_access_toggled.connect(self.set_full_access)
         self.panel.settings_clicked.connect(self.open_settings)
+        self.panel.guide_clicked.connect(self.open_onboarding)
         self.panel.mic_clicked.connect(lambda: self.overlay.set_state("listening", f"按住 {self.s.ptt_hotkey} 说话", hold=2.5))
         self.panel.live_toggled.connect(self.toggle_live)
 
@@ -81,7 +83,9 @@ class FreefallApp:
 
         self._tray()
         threading.Thread(target=self._warm, daemon=True).start()
-        if not self.s.disclosure_accepted:
+        if not self.s.onboarding_seen:
+            QTimer.singleShot(300, self.open_onboarding)
+        elif not self.s.disclosure_accepted:
             QTimer.singleShot(300, self.open_settings)
         else:
             self.overlay.set_state("done", f"Freefall 已就绪 · 按住 {self.s.ptt_hotkey} 说话", hold=2.8)
@@ -108,6 +112,7 @@ class FreefallApp:
             self.mode_group.addAction(a)
             mm.addAction(a)
             self.mode_actions[k] = a
+        menu.addAction("使用引导教程…", self.open_onboarding)
         menu.addAction("设置…", self.open_settings)
         menu.addAction("停止当前任务", lambda: self.agent.cancel("已停止"))
         menu.addSeparator()
@@ -139,6 +144,25 @@ class FreefallApp:
             "⚠ 已开启完全访问（跳过高风险确认，请注意数据安全）" if on else "🛡 已切换回安全确认模式",
             hold=2.5,
         )
+
+    def open_onboarding(self):
+        dlg = OnboardingDialog(self.s)
+        want_cfg = [False]
+        dlg.open_settings_requested.connect(lambda: want_cfg.__setitem__(0, True))
+        dlg.finished.connect(lambda _r: self._on_onboarding_done(want_cfg[0]))
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        self._guide_dlg = dlg
+
+    def _on_onboarding_done(self, open_cfg: bool):
+        if not self.s.onboarding_seen:
+            self.s.onboarding_seen = True
+            self.s.save()
+        if open_cfg or not self.s.disclosure_accepted:
+            self.open_settings()
+        else:
+            self.overlay.set_state("done", f"Freefall 已就绪 · 按住 {self.s.ptt_hotkey} 说话", hold=2.8)
 
     def open_settings(self):
         dlg = SettingsDialog(self.s)

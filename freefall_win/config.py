@@ -120,6 +120,7 @@ class Settings:
     ptt_hotkey: str = "ctrl+win"    # 按住说话
     bar_hotkey: str = "ctrl+shift+space"  # 打开输入框
     disclosure_accepted: bool = False
+    onboarding_seen: bool = False   # 是否已看过首次使用引导教程
     system_role: str = "你是我的 Windows 桌面助手，优先理解我的目标并稳妥完成任务。"
     action_rules: str = ("优先在本地已打开的应用中完成任务；确实找不到或无法完成时再使用网页。"
                         "优先通过点击可见界面操作，不要优先用命令启动应用；仅在界面入口不可用时使用 open。")

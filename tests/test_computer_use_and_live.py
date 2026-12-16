@@ -262,3 +262,19 @@ def test_default_stt_is_xiaomi_mimo():
     assert s.stt_model == "mimo-v2.5-asr"
     assert s.stt_base_url == "https://api.xiaomimimo.com/v1"
     assert s.language == "zh"
+    assert s.onboarding_seen is False
+
+
+def test_onboarding_dialog_steps():
+    from PySide6.QtWidgets import QApplication
+    from freefall_win.config import Settings
+    from freefall_win.ui.onboarding_dialog import OnboardingDialog
+
+    app = QApplication.instance() or QApplication([])
+    dlg = OnboardingDialog(Settings())
+    assert dlg.stack.count() == 4
+    assert dlg.stack.currentIndex() == 0
+    dlg.go_step(3)
+    assert dlg.stack.currentIndex() == 3
+    assert dlg.next_btn.text() == "开始使用"
+    dlg.close()
