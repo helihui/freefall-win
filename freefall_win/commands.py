@@ -22,7 +22,8 @@ MAX_WAIT_MS = 10000
 
 # 会改变电脑状态的动作（引导模式全部拒绝）
 ACTING = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-          "el_press", "el_type", "el_focus", "open", "focus_window", "clipboard"}
+          "el_press", "el_type", "el_focus", "open", "focus_window", "clipboard",
+          "web_open", "web_click", "web_type", "web_back"}
 INK = {"point", "el_point", "circle", "arrow", "highlight", "clear"}
 
 
@@ -195,6 +196,33 @@ def parse(line: str) -> Command | None:
         a["target"] = _text(rest)
     elif verb == "clipboard":
         a["text"] = _text(rest) if rest else None
+    elif verb == "web":
+        if not rest:
+            raise ParseError("web 需要子命令：open / click / type / read / back")
+        sub = _s(rest[0]).lower()
+        sub_rest = rest[1:]
+        if sub == "open":
+            return Command("web_open", {"url": _text(sub_rest)}, raw)
+        if sub == "click":
+            return Command("web_click", {"target": _text(sub_rest)}, raw)
+        if sub == "type":
+            if len(sub_rest) < 2:
+                raise ParseError("web type 需要目标和文本，如 web type w2 \"hello\"")
+            target = _s(sub_rest[0])
+            submit = False
+            tail = sub_rest[1:]
+            if len(tail) >= 2 and _s(tail[-1]).lower() in ("submit", "enter", "true"):
+                submit = True
+                tail = tail[:-1]
+            text = _text(tail)
+            if len(text) > MAX_TYPE_CHARS:
+                raise ParseError("文本过长")
+            return Command("web_type", {"target": target, "text": text, "submit": submit}, raw)
+        if sub == "read":
+            return Command("web_read", {}, raw)
+        if sub == "back":
+            return Command("web_back", {}, raw)
+        raise ParseError(f"未知 web 子命令: {sub}")
     elif verb in ("inspect", "zoom", "highlight"):
         verb = "highlight" if verb == "highlight" else "inspect"
         a["x"], a["y"], a["w"], a["h"] = _nums(rest, 4)
@@ -254,6 +282,16 @@ def describe(cmd: Command, elements: dict | None = None) -> str:
         return f"切换到窗口「{a['target']}」"
     if v == "clipboard":
         return "读取剪贴板" if a["text"] is None else f"写入剪贴板（{len(a['text'])}字）"
+    if v == "web_open":
+        return f"[网页] 打开 {a['url']}"
+    if v == "web_click":
+        return f"[网页] 点击 {a['target']}"
+    if v == "web_type":
+        return f"[网页] 在 {a['target']} 输入「{a['text'][:20]}」" + ("并提交" if a.get("submit") else "")
+    if v == "web_read":
+        return "[网页] 读取页面内容"
+    if v == "web_back":
+        return "[网页] 后退"
     if v == "wait":
         return f"等待 {a['ms']}ms"
     if v == "hold":

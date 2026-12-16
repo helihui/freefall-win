@@ -50,6 +50,21 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "freefall_web",
+        "description": "Control Chrome/Edge web pages directly via CDP (no mouse takeover): open URL, read DOM elements w1..wN & page text, click, type, back, list tabs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["open", "read", "click", "type", "back", "tabs"]},
+                "url": {"type": "string"},
+                "target": {"type": "string", "description": "wN id or visible label"},
+                "text": {"type": "string"},
+                "submit": {"type": "boolean"},
+            },
+            "required": ["op"],
+        },
+    },
+    {
         "name": "freefall_stop",
         "description": "Immediately stop any running Freefall task and release held keys.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -96,6 +111,25 @@ class MCPServer:
             if name == "freefall_windows":
                 wins = [{"hwnd": h, "process": p, "title": t} for h, p, t in win32.list_windows(30)]
                 return self._ok(mid, {"content": [{"type": "text", "text": json.dumps(wins, ensure_ascii=False, indent=2)}]})
+            if name == "freefall_web":
+                from .browser import get_browser
+                op = args.get("op", "read")
+                br = get_browser()
+                if op == "tabs":
+                    return self._ok(mid, {"content": [{"type": "text", "text": json.dumps(br.tabs(), ensure_ascii=False, indent=2)}]})
+                if op == "read":
+                    return self._ok(mid, {"content": [{"type": "text", "text": json.dumps(br.snapshot(), ensure_ascii=False, indent=2)}]})
+                if not self.live:
+                    return self._ok(mid, {"isError": True, "content": [{"type": "text", "text": "MCP started without --live; read/tabs only"}]})
+                if op == "open":
+                    return self._ok(mid, {"content": [{"type": "text", "text": json.dumps(br.open_url(str(args.get("url", ""))), ensure_ascii=False, indent=2)}]})
+                if op == "click":
+                    return self._ok(mid, {"content": [{"type": "text", "text": br.click(str(args.get("target", "")))}]})
+                if op == "type":
+                    return self._ok(mid, {"content": [{"type": "text", "text": br.type_text(str(args.get("target", "")), str(args.get("text", "")), bool(args.get("submit", False)))}]})
+                if op == "back":
+                    return self._ok(mid, {"content": [{"type": "text", "text": br.back()}]})
+                return self._err(mid, -32602, f"Unknown web op: {op}")
             if name == "freefall_stop":
                 self.agent.cancel("MCP stop")
                 return self._ok(mid, {"content": [{"type": "text", "text": "stopped"}]})

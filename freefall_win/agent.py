@@ -57,6 +57,7 @@ class Agent:
         self._pool = cf.ThreadPoolExecutor(4, thread_name_prefix="ff")
         self._thread: threading.Thread | None = None
         self.provider = None
+        self._web_state = ""
 
     # ------------------------------------------------------------ 外部接口
     def reload(self, settings: Settings) -> None:
@@ -230,7 +231,7 @@ class Agent:
                                 app=ob.app, title=ob.title, cursor=self._to_space(cur, f, space) if cur else None,
                                 elements=el_lines, held=self.executor.held_keys, confirmed=confirmed,
                                 feedback=feedback, notes=notes, space=space, mode=mode, history=self.history,
-                                windows=ob.windows, som=use_som, plan=plan_text)
+                                windows=ob.windows, som=use_som, plan=plan_text, web_state=self._web_state)
             feedback = []
             images = [capture.annotate_som(f, ob.elements) if (use_som and ob.elements) else f.jpeg()]
             if zoom is not None:
@@ -517,6 +518,47 @@ class Agent:
                 return "将聚焦"
             uia.focus(el)
             return "ok"
+        if v.startswith("web_"):
+            return self._do_web(v, a, ex, feedback)
+        return f"error: unsupported {v}"
+
+    def _fmt_web(self, snap: dict) -> str:
+        if not snap or not snap.get("url"):
+            return ""
+        els = "\n".join(snap.get("elements") or [])
+        txt = (snap.get("text") or "")[:900]
+        return f"Title: {snap.get('title', '')}\nURL: {snap.get('url', '')}\nWeb elements:\n{els or '(none)'}\nPage text snippet:\n{txt}"
+
+    def _do_web(self, v: str, a: dict, ex: Executor, feedback: list[str] | None) -> str:
+        from .browser import get_browser
+        if ex.dry and v != "web_read":
+            return f"将执行网页操作 {v}"
+        br = get_browser()
+        if v == "web_open":
+            snap = br.open_url(a["url"])
+            self._web_state = self._fmt_web(snap)
+            return "ok"
+        if v == "web_read":
+            snap = br.snapshot()
+            self._web_state = self._fmt_web(snap)
+            if not self._web_state and feedback is not None:
+                feedback.append("No active CDP web page; call web open \"https://...\" first.")
+            return "ok"
+        if v == "web_click":
+            res = br.click(a["target"])
+            if res == "ok":
+                self._web_state = self._fmt_web(br.snapshot())
+            return res
+        if v == "web_type":
+            res = br.type_text(a["target"], a["text"], submit=a.get("submit", False))
+            if res == "ok":
+                self._web_state = self._fmt_web(br.snapshot())
+            return res
+        if v == "web_back":
+            res = br.back()
+            if res == "ok":
+                self._web_state = self._fmt_web(br.snapshot())
+            return res
         return f"error: unsupported {v}"
 
     def _understand_intent(self, task: str, provider: Provider) -> str:

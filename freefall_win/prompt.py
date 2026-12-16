@@ -50,6 +50,18 @@ focus #N                  (focus element #N)
 - Use coordinates only for things the list does not have. If an element command fails as stale, use the next turn's list.
 """
 
+_WEB = """
+Web CDP channel (fast, reliable DOM control for websites — does NOT move the user's mouse):
+web open "https://..."             (open URL in Chrome/Edge via CDP and read page elements w1..wN)
+web click w3 | web click "Search"  (click a web element by wN id or visible text)
+web type w2 "query" [submit]       (type into a web input by wN id; add submit to press Enter/submit)
+web read                           (refresh current web page text and w1..wN elements)
+web back                           (navigate back)
+- Routing priority (Slipwing workflow):
+  1. If a matching local desktop app is already open or installed (e.g. ChatGPT/Codex, WeChat, Notepad, VS Code), prefer the desktop channel (focus_window / open + #N UIA elements).
+  2. For websites, web search, online docs, or when no local desktop app fits, prefer the Web CDP channel (`web open` / `web click` / `web type` / `web read`) instead of clicking browser pixels.
+"""
+
 _GUIDE = """You are Freefall in Guide mode: a patient buddy who shows the user how to do things on their Windows PC. In this mode you never operate the computer. You explain, point and draw; the user does the clicking and typing. Click, key, typing and focus lines are refused.
 
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
@@ -84,7 +96,7 @@ def system_prompt(space: str = "pixels", *, elements: bool = False, guide: bool 
     if guide:
         prompt = _GUIDE.format(coords=coords) + (_GUIDE_ELEMENTS if elements else "")
     else:
-        prompt = _ACT.format(coords=coords) + (_ELEMENTS if elements else "")
+        prompt = _ACT.format(coords=coords) + (_ELEMENTS if elements else "") + _WEB
     additions = [text.strip() for text in (role, rules) if text and text.strip()]
     if running_apps or installed_apps:
         additions.append("Current running desktop apps:\n" + (running_apps or "- none") +
@@ -93,17 +105,23 @@ def system_prompt(space: str = "pixels", *, elements: bool = False, guide: bool 
     return prompt + ("\n\nUser preferences:\n" + "\n".join(additions) if additions else "")
 
 
-INTENT_PROMPT = """You are the intent-understanding and planning layer for Freefall (a Windows desktop agent).
+INTENT_PROMPT = """You are the intent-understanding and routing layer for Freefall (a dual-channel Windows desktop + Web CDP agent).
 The user's raw instruction may be spoken, brief, or have messy punctuation (e.g. "打开codex，，输入提示词：：生成一张图片猫").
-Analyze the user's true intent using the currently open windows and installed apps, then output a concise, unambiguous execution plan in plain text (at most 5 short lines, no markdown fences):
+First decide the best execution channel (Route):
+- `desktop`: a matching local desktop app is already open or installed (e.g. ChatGPT/Codex, WeChat, Notepad, Explorer, VS Code). Prefer running desktop apps first, then installed local apps.
+- `web`: the task is explicitly about a website/URL/web search (e.g. Baidu, GitHub, Bilibili, Google) or no suitable local desktop app exists. Use the fast Web CDP channel (`web open` / `web click` / `web type` / `web read`).
+- `hybrid`: needs both web and desktop steps (e.g. read a webpage via CDP, then paste into a local desktop app).
 
+Output a concise, unambiguous plan in plain text (at most 6 short lines, no markdown fences):
+
+Route: <desktop | web | hybrid> — <short reason>
 Goal: <clear one-line goal>
 Exact text to type: <exact text to enter with stray colons/fillers removed, or "none">
-Submit after typing: <yes / no — "no" if the user only asked to type/enter a prompt; "yes" if they asked to send/search/run>
+Terminal step (stop before irreversible submit?): <yes / no — "no" if user only asked to type/enter; "yes" if they asked to send/search/submit/generate>
 Steps:
-1. <step 1: specify which running window to focus or app to open, and any mode/tab switch inside it>
-2. <step 2: specify where to click/focus and the exact text to type>
-3. <step 3: verify the result on screen and finish>
+1. <step 1>
+2. <step 2>
+3. <step 3>
 """
 
 
@@ -118,11 +136,13 @@ def build_intent_context(task: str, windows: list[str], installed: list[str]) ->
 def build_context(*, task: str, width: int, height: int, turn: int, max_turns: int, app: str, title: str,
                   cursor: tuple[int, int] | None, elements: list[str], held: list[str], confirmed: list[str],
                   feedback: list[str], notes: list[str], space: str, mode: str, history: list[str],
-                  windows: list[str] | None = None, som: bool = False, plan: str = "") -> str:
+                  windows: list[str] | None = None, som: bool = False, plan: str = "", web_state: str = "") -> str:
     grid = space == "norm1000"
     lines = [f"{'User asks' if mode == 'guide' else 'Task'}: {task}"]
     if plan:
-        lines.append("Understood intent & plan (follow this closely):\n" + plan)
+        lines.append("Understood intent, route & plan (follow this closely):\n" + plan)
+    if web_state:
+        lines.append("Active Web CDP page:\n" + web_state)
     if history:
         lines.append("Earlier in this conversation (oldest first): " + " | ".join(history[-6:]))
     if notes:

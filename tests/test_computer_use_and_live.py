@@ -112,10 +112,24 @@ def test_mcp_protocol():
     assert r1["result"]["serverInfo"]["name"] == "Freefall-win"
     r2 = srv.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     names = {t["name"] for t in r2["result"]["tools"]}
-    assert {"freefall_observe", "freefall_act", "freefall_run_task", "freefall_windows", "freefall_stop"} <= names
+    assert {"freefall_observe", "freefall_act", "freefall_run_task", "freefall_windows", "freefall_web", "freefall_stop"} <= names
     # 未加 --live 时拒绝 drive 模式
     r3 = srv.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "freefall_run_task", "arguments": {"text": "x", "mode": "drive"}}})
     assert r3["result"].get("isError") is True
+
+
+def test_web_cdp_commands_and_safety():
+    from freefall_win.safety import SafetyGate
+    assert parse('web open "https://example.com"').verb == "web_open"
+    assert parse('web click w3').args == {"target": "w3"}
+    c = parse('web type w2 "hello world" submit')
+    assert c.verb == "web_type" and c.args == {"target": "w2", "text": "hello world", "submit": True}
+    assert parse("web read").verb == "web_read"
+    assert parse("web back").verb == "web_back"
+    g = SafetyGate("drive", True, "提交订单")
+    assert g.check(parse('web click "提交"')).action == "confirm"
+    assert g.check(parse('web click "搜索"')).action == "allow"
+    assert g.check(parse('web type w2 "abc" submit')).action == "confirm"
 
 
 def test_voice_near_field_and_denoise():
