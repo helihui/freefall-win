@@ -130,6 +130,56 @@ def wait_settled(monitor: win32.Monitor, max_s: float = 0.7, min_s: float = 0.04
     return time.perf_counter() - t0
 
 
+def mask_privacy(frame: Frame, rects: list[tuple[int, int, int, int]]) -> Frame:
+    """在截图副本上把隐私黑名单窗口区域涂黑，确保敏感画面绝不发给模型。"""
+    if not rects:
+        return frame
+    img = frame.image.copy()
+    draw = ImageDraw.Draw(img)
+    masked = False
+    for l, t, w, h in rects:
+        # 把屏幕物理矩形交集映射到截图像素
+        ix1 = max(frame.left, l)
+        iy1 = max(frame.top, t)
+        ix2 = min(frame.left + frame.src_w, l + w)
+        iy2 = min(frame.top + frame.src_h, t + h)
+        if ix2 <= ix1 or iy2 <= iy1:
+            continue
+        x1 = int((ix1 - frame.left) * frame.width / frame.src_w)
+        y1 = int((iy1 - frame.top) * frame.height / frame.src_h)
+        x2 = int((ix2 - frame.left) * frame.width / frame.src_w)
+        y2 = int((iy2 - frame.top) * frame.height / frame.src_h)
+        draw.rectangle([x1, y1, x2, y2], fill=(12, 12, 16))
+        draw.text((x1 + 12, y1 + 12), "[PRIVACY MASKED]", fill=(120, 120, 130))
+        masked = True
+    if not masked:
+        return frame
+    return Frame(img, frame.left, frame.top, frame.src_w, frame.src_h, frame.t, frame.capture_ms)
+
+
+def grab_patch(cx: int, cy: int, radius: int = 48) -> np.ndarray | None:
+    """抓取目标点周围小块灰度像素（<2ms），用于动作后即时验证界面是否真的发生了变化。"""
+    try:
+        vl, vt, vw, vh = win32.virtual_screen()
+        l = max(vl, int(cx) - radius)
+        t = max(vt, int(cy) - radius)
+        w = min(vl + vw - l, radius * 2)
+        h = min(vt + vh - t, radius * 2)
+        if w < 16 or h < 16:
+            return None
+        shot = _sct().grab({"left": l, "top": t, "width": w, "height": h})
+        a = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
+        return a[::2, ::2, 1].astype(np.int16)
+    except Exception:
+        return None
+
+
+def patch_changed(before: np.ndarray | None, after: np.ndarray | None, threshold: float = 0.008) -> bool:
+    if before is None or after is None or before.shape != after.shape:
+        return True  # 无法比对时默认放行，不误报
+    return float(np.mean(np.abs(after - before) > 10)) >= threshold
+
+
 # ---------------------------------------------------------------- Set-of-Mark (SoM) 视觉编号叠图
 
 def annotate_som(frame: Frame, elements: list) -> bytes:

@@ -95,6 +95,9 @@ class Settings:
     use_elements: bool = True
     som_overlay: bool = True        # Set-of-Mark：在发给模型的截图副本上画 #N 编号，大幅提升点击准确率
     intent_planning: bool = True    # 执行前先用 AI 理解用户口语并拆解步骤
+    verify_actions: bool = True     # 关键动作后即时验证是否生效，未生效自动降级重试
+    workflow_memory: bool = True    # 自动记忆成功的操作路径，同类任务越用越快
+    privacy_apps: str = "1password,keepass,bitwarden"  # 隐私遮罩应用（逗号分隔，截屏前自动涂黑）
     user_takeover: bool = True      # 驾驶/演练模式下，你一动鼠标键盘就停
     live_backend: str = "vad"       # vad | gemini-live | openai-realtime
     live_model: str = ""            # 留空用默认（gemini-4-live / gpt-realtime-2.1）

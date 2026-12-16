@@ -146,6 +146,9 @@ class SettingsDialog(QDialog):
         self.takeover = QCheckBox("驾驶/演练模式下，我一动鼠标键盘就停止")
         self.elements = QCheckBox("读取前台应用的无障碍元素（更准更快）")
         self.som = QCheckBox("视觉编号标注 (SoM)：在发给模型的截图中标出 #N 控件编号")
+        self.verify = QCheckBox("动作后即时自验证：未生效时自动降级重试")
+        self.memory_cb = QCheckBox("自动学习成功操作记忆（同类任务越用越快）")
+        self.autostart = QCheckBox("开机自动启动 Freefall")
         self.turns = QSpinBox(minimum=1, maximum=100)
         self.img = QSpinBox(minimum=640, maximum=2560, singleStep=128)
         f3.addRow("默认模式", self.mode)
@@ -153,6 +156,9 @@ class SettingsDialog(QDialog):
         f3.addRow("", self.takeover)
         f3.addRow("", self.elements)
         f3.addRow("", self.som)
+        f3.addRow("", self.verify)
+        f3.addRow("", self.memory_cb)
+        f3.addRow("", self.autostart)
         f3.addRow("最大步数", self.turns)
         f3.addRow("截图长边", self.img)
         self.role_prompt = QPlainTextEdit()
@@ -175,6 +181,18 @@ class SettingsDialog(QDialog):
         # ---------------- 隐私
         pp = QWidget(objectName="SettingsPage")
         l4 = QVBoxLayout(pp)
+        pf = QFormLayout()
+        self.privacy_apps = QLineEdit(placeholderText="逗号分隔，如：1password,keepass,bitwarden,微信")
+        pf.addRow("隐私遮罩应用", self.privacy_apps)
+        pf.addRow("", QLabel("命中这些名称的窗口将在截图前自动涂黑，且绝不读取其界面文字", objectName="Muted"))
+        mrow = QHBoxLayout()
+        self.clear_mem_btn = QPushButton("清除已学习的操作记忆")
+        self.clear_mem_out = QLabel(objectName="Muted")
+        self.clear_mem_btn.clicked.connect(self._clear_memory)
+        mrow.addWidget(self.clear_mem_btn)
+        mrow.addWidget(self.clear_mem_out, 1)
+        pf.addRow("操作记忆", mrow)
+        l4.addLayout(pf)
         lab = QLabel(DISCLOSURE, wordWrap=True, textFormat=Qt.RichText)
         l4.addWidget(lab)
         l4.addStretch(1)
@@ -222,6 +240,12 @@ class SettingsDialog(QDialog):
         self.takeover.setChecked(s.user_takeover)
         self.elements.setChecked(s.use_elements)
         self.som.setChecked(s.som_overlay)
+        self.verify.setChecked(s.verify_actions)
+        self.memory_cb.setChecked(s.workflow_memory)
+        self.privacy_apps.setText(s.privacy_apps)
+        from .. import memory as _mem, win32 as _w32
+        self.autostart.setChecked(_w32.get_autostart())
+        self.clear_mem_out.setText(f"已学习 {len(_mem.load_all())} 条")
         self.turns.setValue(s.max_turns)
         self.img.setValue(s.image_max)
         self.role_prompt.setPlainText(s.system_role)
@@ -293,6 +317,9 @@ class SettingsDialog(QDialog):
         s.user_takeover = self.takeover.isChecked()
         s.use_elements = self.elements.isChecked()
         s.som_overlay = self.som.isChecked()
+        s.verify_actions = self.verify.isChecked()
+        s.workflow_memory = self.memory_cb.isChecked()
+        s.privacy_apps = self.privacy_apps.text().strip()
         s.max_turns = self.turns.value()
         s.image_max = self.img.value()
         s.system_role = self.role_prompt.toPlainText().strip()
@@ -396,12 +423,24 @@ class SettingsDialog(QDialog):
         self.stt_test_out.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.stt_test_btn.setEnabled(True)
 
+    def _clear_memory(self):
+        from .. import memory as _mem
+        n = _mem.clear()
+        self.clear_mem_out.setText(f"已清除 {n} 条")
+
     def _save(self):
         s = self._collect()
         if s.provider == "custom" and not s.base_url:
             self.test_out.setText("自定义 API 需要填写接口地址")
             return
         self._store_keys(s)
+        import sys
+        from pathlib import Path
+        from .. import win32 as _w32
+        exe = Path(sys.executable)
+        pyw = exe.with_name("pythonw.exe")
+        cmd = f'"{pyw if pyw.exists() else exe}" -m freefall_win'
+        _w32.set_autostart(self.autostart.isChecked(), cmd)
         s.disclosure_accepted = True
         s.save()
         self.saved.emit(s)

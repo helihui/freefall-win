@@ -239,7 +239,12 @@ def bring_to_front(hwnd: int) -> bool:
 
 def list_windows(limit: int = 20) -> list[tuple[int, str, str]]:
     """列出当前可见的顶层应用窗口：[(hwnd, process_name, title), ...]。"""
-    out: list[tuple[int, str, str]] = []
+    return [(h, p, t) for h, p, t, _r in list_windows_with_rects(limit)]
+
+
+def list_windows_with_rects(limit: int = 30) -> list[tuple[int, str, str, tuple[int, int, int, int]]]:
+    """列出当前可见顶层应用窗口及其物理矩形：[(hwnd, proc, title, (l,t,w,h)), ...]。"""
+    out: list[tuple[int, str, str, tuple[int, int, int, int]]] = []
     mypid = os.getpid()
     EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -259,11 +264,62 @@ def list_windows(limit: int = 20) -> list[tuple[int, str, str]]:
         r = window_rect(hwnd)
         if not r or (r[2] < 80 and r[3] < 80 and not user32.IsIconic(hwnd)):
             return True
-        out.append((hwnd, process_name(pid), title[:80]))
+        out.append((hwnd, process_name(pid), title[:80], r))
         return True
 
     user32.EnumWindows(EnumProc(cb), 0)
     return out
+
+
+def privacy_rects(patterns: list[str]) -> list[tuple[int, int, int, int]]:
+    """找出所有命中隐私黑名单且未最小化的可见窗口矩形。"""
+    pats = [p.strip().lower() for p in patterns if p.strip()]
+    if not pats:
+        return []
+    rects = []
+    for hwnd, proc, title, r in list_windows_with_rects(40):
+        if user32.IsIconic(hwnd):
+            continue
+        hay = f"{proc} {title}".lower()
+        if any(p in hay for p in pats):
+            rects.append(r)
+    return rects
+
+
+def is_privacy_window(hwnd: int, patterns: list[str]) -> bool:
+    pats = [p.strip().lower() for p in patterns if p.strip()]
+    if not pats or not hwnd:
+        return False
+    hay = f"{process_name(window_pid(hwnd))} {window_title(hwnd)}".lower()
+    return any(p in hay for p in pats)
+
+
+def set_autostart(enabled: bool, command: str = "") -> bool:
+    """设置/取消 Windows 开机自启（写入当前用户 Run 注册表，无需管理员权限）。"""
+    try:
+        import winreg
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as k:
+            if enabled and command:
+                winreg.SetValueEx(k, "FreefallWin", 0, winreg.REG_SZ, command)
+            else:
+                try:
+                    winreg.DeleteValue(k, "FreefallWin")
+                except FileNotFoundError:
+                    pass
+        return True
+    except Exception:
+        return False
+
+
+def get_autostart() -> bool:
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ) as k:
+            winreg.QueryValueEx(k, "FreefallWin")
+            return True
+    except Exception:
+        return False
 
 
 def focus_window_by_name(query: str) -> str | None:

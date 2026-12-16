@@ -137,7 +137,8 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
                   cursor: tuple[int, int] | None, elements: list[str], held: list[str], confirmed: list[str],
                   feedback: list[str], notes: list[str], space: str, mode: str, history: list[str],
                   windows: list[str] | None = None, som: bool = False, plan: str = "", web_state: str = "",
-                  utterances: list[str] | None = None, prior_steps: list[str] | None = None) -> str:
+                  utterances: list[str] | None = None, prior_steps: list[str] | None = None,
+                  memories: list[str] | None = None) -> str:
     grid = space == "norm1000"
     lines = [f"{'User asks' if mode == 'guide' else 'Task'}: {task}"]
     if utterances and len(utterances) > 1:
@@ -145,6 +146,8 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
                      + "\n".join(f"  {i+1}. {u}" for i, u in enumerate(utterances)))
         if prior_steps:
             lines.append("Already executed from the previous utterance (do not repeat unless needed): " + "; ".join(prior_steps[-8:]))
+    if memories:
+        lines.append("Learned workflows from previous successful runs (reuse if applicable):\n" + "\n".join(memories))
     if plan:
         lines.append("Understood intent, route & plan (follow this closely):\n" + plan)
     if web_state:

@@ -134,6 +134,26 @@ class OverlayWindow(QWidget):
         grad.setColorAt(1.0, c_deep)
         p.setPen(QPen(QBrush(grad), 2.8 + 0.8 * pulse))
         p.drawRoundedRect(box, 10, 10)
+        # 顶部居中精致药丸角标：清晰提示用户正在控制哪个应用（不挡内容、鼠标穿透）
+        badge = "⚠ 等待确认" if is_paused else "⚡ Freefall 正在控制"
+        f = QFont("Microsoft YaHei UI", 9)
+        f.setWeight(QFont.DemiBold)
+        p.setFont(f)
+        fm = QFontMetrics(f)
+        bw = fm.horizontalAdvance(badge) + 20
+        bh = 22
+        bx = box.center().x() - bw / 2
+        by = max(4.0, box.top() - bh / 2)
+        brect = QRectF(bx, by, bw, bh)
+        bg_c = QColor(15, 23, 42, int(225 * fade))
+        bd_c = QColor(base_col)
+        bd_c.setAlpha(int((180 + 75 * pulse) * fade))
+        p.setPen(QPen(bd_c, 1.3))
+        p.setBrush(bg_c)
+        p.drawRoundedRect(brect, bh / 2, bh / 2)
+        txt_c = QColor(240, 249, 255, int(245 * fade))
+        p.setPen(txt_c)
+        p.drawText(brect, Qt.AlignCenter, badge)
         p.restore()
 
     def _colors(self):

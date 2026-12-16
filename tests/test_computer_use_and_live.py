@@ -157,3 +157,28 @@ def test_voice_near_field_and_denoise():
         assert live.is_filler_speech(w), w
     for w in ("停", "打开记事本", "点左边那个", "发送"):
         assert not live.is_filler_speech(w), w
+
+
+def test_privacy_mask_and_workflow_memory_and_patch(tmp_path, monkeypatch):
+    import numpy as np
+    from freefall_win import memory
+    # 1. 隐私窗口涂黑
+    f = capture.Frame(Image.new("RGB", (400, 200), (200, 200, 200)), 0, 0, 800, 400)
+    masked = capture.mask_privacy(f, [(200, 100, 200, 100)])
+    # 遮罩区域中心 (150, 75) 应被涂黑，非遮罩区域 (10, 10) 仍为亮灰
+    assert masked.image.getpixel((150, 75)) == (12, 12, 16)
+    assert masked.image.getpixel((10, 10)) == (200, 200, 200)
+    # 2. 技能记忆写入与召回（且屏蔽含密码的敏感任务）
+    monkeypatch.setattr(memory, "_mem_file", lambda: tmp_path / "memory.json")
+    memory.record_success("打开本地 Codex 输入提示词生成猫", "ChatGPT.exe", ['open "Codex"', 'type #6 "生成猫"'], "ok")
+    memory.record_success("输入我的银行卡密码", "bank.exe", ['type "123456"'], "ok")
+    recalled = memory.recall("打开 Codex 写提示词")
+    assert recalled and 'open "Codex"' in recalled[0]
+    assert not memory.recall("银行卡密码")
+    assert memory.clear() == 1
+    # 3. 动作后局部变化比对
+    a = np.zeros((32, 32), dtype=np.int16)
+    b = a.copy()
+    assert not capture.patch_changed(a, b)
+    b[10:20, 10:20] = 80
+    assert capture.patch_changed(a, b)

@@ -17,7 +17,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import capture, instant, uia, win32
+from . import capture, instant, memory, uia, win32
 from .commands import ACTING, INK, Command, ParseError, describe, parse
 from .config import Settings, data_dir
 from .executor import Executor, installed_apps
@@ -139,11 +139,15 @@ class Agent:
         hwnd = win32.foreground_window()
         ours = hwnd and win32.window_pid(hwnd) == __import__("os").getpid()
         clip = (mon.left, mon.top, mon.width, mon.height)
+        priv_pats = [x.strip() for x in (self.s.privacy_apps or "").split(",") if x.strip()]
+        is_priv = bool(hwnd and not ours and priv_pats and win32.is_privacy_window(hwnd, priv_pats))
         fut_el = None
         t0 = time.perf_counter()
-        if self.s.use_elements and hwnd and not ours:
+        if self.s.use_elements and hwnd and not ours and not is_priv:
             fut_el = self._pool.submit(uia.elements, hwnd, clip)
         frame = capture.capture(mon, self.s.image_max)
+        if priv_pats:
+            frame = capture.mask_privacy(frame, win32.privacy_rects(priv_pats))
         els = fut_el.result() if fut_el else []
         uia_ms = (time.perf_counter() - t0) * 1000
         app, title = win32.active_app()
@@ -256,6 +260,8 @@ class Agent:
         repeat_turns = 0
         # 意图理解、多句融合与路由已合并到首轮流式调用中（零额外 LLM RTT，直接提速 40~55%）
         plan_text = ""
+        memories = memory.recall(task) if (self.s.workflow_memory and mode != "guide") else []
+        last_app = ""
 
         for turn in range(1, max_turns + 1):
             if stop.is_set():
@@ -263,6 +269,8 @@ class Agent:
             self.emit("state", {"state": "thinking", "text": f"第 {turn} 步"})
             t_turn = time.perf_counter()
             ob = self._fresh_observation() if turn == 1 else self.observe()
+            if ob.app and ob.app != "Freefall":
+                last_app = ob.app
             f = ob.frame
             cur = f.from_screen(*win32.cursor_pos())
             el_lines = [self._fmt_el(e, f, space) for e in ob.elements]
@@ -273,7 +281,7 @@ class Agent:
                                 elements=el_lines, held=self.executor.held_keys, confirmed=confirmed,
                                 feedback=feedback, notes=notes, space=space, mode=mode, history=self.history,
                                 windows=ob.windows, som=use_som, plan=plan_text, web_state=self._web_state,
-                                utterances=utterances, prior_steps=prior_steps)
+                                utterances=utterances, prior_steps=prior_steps, memories=memories if turn == 1 else None)
             feedback = []
             images = [capture.annotate_som(f, ob.elements) if (use_som and ob.elements) else f.jpeg()]
             if zoom is not None:
@@ -378,6 +386,8 @@ class Agent:
                                  "turn_ms": (t_end - t_turn) * 1000, "elements": len(ob.elements)})
 
             if done_summary is not None:
+                if self.s.workflow_memory and mode not in ("dry-run", "guide") and confirmed:
+                    memory.record_success(task, last_app, confirmed, done_summary)
                 self.emit("done", {"text": done_summary})
                 return done_summary
             if mode == "guide" and zoom is None:
@@ -469,9 +479,32 @@ class Agent:
         self.emit("state", {"state": "working", "text": desc})
         if pt:
             self.emit("target", {"x": pt[0], "y": pt[1], "label": desc})
+        # 动作前采集局部像素用于即时自验证
+        verify = bool(self.s.verify_actions and not ex.dry and pt and v in ("el_press", "el_type", "click"))
+        before_patch = capture.grab_patch(*pt) if verify else None
+        before_hwnd = win32.foreground_window() if verify else 0
+
         self.emit("step", step)
         try:
             res = self._do(cmd, f, space, el, pt, focus_pw=focus_pw, feedback=feedback)
+            # 动作后即时验证与自动降级纠错
+            if verify and res == "ok" and before_patch is not None:
+                time.sleep(0.08)
+                after_patch = capture.grab_patch(*pt)
+                changed = (win32.foreground_window() != before_hwnd) or capture.patch_changed(before_patch, after_patch)
+                if not changed:
+                    if v == "el_press" and el is not None:
+                        ex.click(*el.center)
+                        time.sleep(0.08)
+                        changed = (win32.foreground_window() != before_hwnd) or capture.patch_changed(before_patch, capture.grab_patch(*pt))
+                    elif v == "el_type" and el is not None and not el.password:
+                        ex.click(*el.center)
+                        time.sleep(0.06)
+                        ex.type_text(a["text"], allow_paste=True)
+                        time.sleep(0.08)
+                        changed = capture.patch_changed(before_patch, capture.grab_patch(*pt))
+                    if not changed:
+                        feedback.append(f"{cmd.raw}: executed but no visible UI change detected at target")
         except uia.StaleTarget as e:
             feedback.append(f"{cmd.raw}: stale ({e})")
             res = "stale"
