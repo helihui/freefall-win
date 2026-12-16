@@ -8,3 +8,5 @@ comtypes>=1.4
 uiautomation>=2.0.20
 pywin32>=306
 websockets>=14.0
+sherpa-onnx>=1.10
+pyaudiowpatch>=0.2.12

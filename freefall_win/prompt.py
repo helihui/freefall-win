@@ -19,6 +19,7 @@ press KEY[+KEY]           (e.g. press ctrl+l, press enter, press ctrl+shift+t, p
 hold KEY | release KEY    (modifiers only, release what you hold)
 hold mouse [left|right|middle] | release mouse
 open "name"               (open an app, folder, file path or URL: open "Notepad", open "Downloads", open "https://bing.com")
+locate "description" [double|right]  (precision visual grounder with 2x zoom refinement — prefer over guessing pixels on icons, canvas, games, or apps without #N elements)
 focus_window "name"       (switch directly to an already-open window by title or process name)
 clipboard ["text"]        (read clipboard when omitted, or copy text to clipboard)
 wait MS                   (max 10000)

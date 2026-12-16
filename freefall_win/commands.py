@@ -22,7 +22,7 @@ MAX_WAIT_MS = 10000
 
 # 会改变电脑状态的动作（引导模式全部拒绝）
 ACTING = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-          "el_press", "el_type", "el_focus", "open", "focus_window", "clipboard",
+          "el_press", "el_type", "el_focus", "open", "focus_window", "clipboard", "locate",
           "web_open", "web_click", "web_type", "web_back"}
 INK = {"point", "el_point", "circle", "arrow", "highlight", "clear"}
 
@@ -228,11 +228,24 @@ def parse(line: str) -> Command | None:
         a["x"], a["y"], a["w"], a["h"] = _nums(rest, 4)
     elif verb in ("say", "note", "done"):
         a["text"] = _text(rest) if rest else ""
+    elif verb == "locate":
+        if not rest:
+            raise ParseError('locate 需要目标描述，如 locate "设置图标"')
+        mode = "left"
+        tail = rest
+        if len(tail) >= 2 and _s(tail[-1]).lower() in ("left", "right", "double", "middle"):
+            mode = _s(tail[-1]).lower()
+            tail = tail[:-1]
+        a["target"] = _text(tail)
+        a["action"] = mode
     elif verb == "point":
         if rest and _elem(rest[0]) is not None:
             a["id"] = _elem(rest[0])
             a["label"] = _text(rest[1:]) if len(rest) > 1 else ""
             return Command("el_point", a, raw)
+        if rest and rest[0].startswith("\x00"):
+            # `point "Click the Apply button"`：独立 Grounding 定位通道语法
+            return Command("locate", {"target": _s(rest[0]), "action": "left"}, raw)
         a["x"], a["y"] = _nums(rest, 2)
         a["label"] = _text(rest[2:]) if len(rest) > 2 else ""
     elif verb == "circle":
@@ -304,6 +317,9 @@ def describe(cmd: Command, elements: dict | None = None) -> str:
         return "完成：" + a["text"]
     if v == "inspect":
         return "放大查看区域"
+    if v == "locate":
+        act = {"double": "精确定位并双击", "right": "精确定位并右键"}.get(a.get("action", "left"), "精确定位并点击")
+        return f"{act}「{a['target'][:24]}」"
     if v in ("point", "el_point"):
         return f"指向 {a.get('label') or name}"
     return cmd.raw

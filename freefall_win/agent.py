@@ -440,12 +440,21 @@ class Agent:
             pt = f.to_screen(*self._to_px(a["x1"], a["y1"], f, space))
         elif el is not None:
             pt = el.center
+        elif v == "locate":
+            from . import grounder
+            self.emit("state", {"state": "working", "text": f"精确定位「{a['target'][:16]}」…"})
+            gr = grounder.ground(a["target"], f, self.s)
+            if gr is None:
+                feedback.append(f"{cmd.raw}: grounder could not locate {a['target']!r}")
+                self.emit("step", {"text": desc, "raw": cmd.raw, "status": "failed", "reason": "未定位到目标"})
+                return "error"
+            pt = (gr.screen_x, gr.screen_y)
 
         # 安全门
         target_role, target_name = "", ""
         if el is not None:
             target_role, target_name = el.role, el.name
-        elif v in ("click", "double") and pt:
+        elif v in ("click", "double", "locate") and pt:
             target_role, target_name = uia.element_at(*pt)
         focus_role, focus_pw = "", False
         if v in ("type", "press"):
@@ -599,6 +608,11 @@ class Agent:
                 return "将聚焦"
             uia.focus(el)
             return "ok"
+        if v == "locate":
+            act = a.get("action", "left")
+            if act == "double":
+                return ex.click(*pt, "left", 2)
+            return ex.click(*pt, act if act in ("left", "right", "middle") else "left", 1)
         if v.startswith("web_"):
             return self._do_web(v, a, ex, feedback)
         return f"error: unsupported {v}"

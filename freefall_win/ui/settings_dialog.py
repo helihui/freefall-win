@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget, QPlainTextEdit)
+                               QLineEdit, QProgressBar, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget, QPlainTextEdit)
 
 from .. import config
 from ..config import LIVE_CHOICES, MODES, PRESETS, STT_CHOICES, Settings
@@ -62,6 +62,12 @@ class SettingsDialog(QDialog):
         self.space = QComboBox()
         for k, lbl in [("auto", "自动"), ("pixels", "截图像素"), ("norm1000", "0-1000 网格（Gemini/Qwen3-VL）")]:
             self.space.addItem(lbl, k)
+        self.grounder_url = QLineEdit(placeholderText="可选：UI-TARS/Ollama http:// 或 Dexter ws://，留空用主模型两阶段精修")
+        self.grounder_model = QLineEdit(placeholderText="可选：如 UI-TARS-1.5-7B / qwen2.5vl:7b")
+        self.grounder_refine = QCheckBox("启用 2x 高清局部放大二次精修坐标（更准）")
+        f.addRow("定位模型地址", self.grounder_url)
+        f.addRow("定位模型名", self.grounder_model)
+        f.addRow("", self.grounder_refine)
         self.test_btn = QPushButton("测试连接")
         self.test_out = QLabel(objectName="Muted")
         self.test_out.setMinimumWidth(10)
@@ -107,13 +113,29 @@ class SettingsDialog(QDialog):
                        ("normal", "标准（安静环境）")]:
             self.mic_sens.addItem(lbl, k)
         self.block_sys_audio = QCheckBox("屏蔽电脑音频外放（扬声器出声时自动压制串音）")
+        self.aec_cb = QCheckBox("启用 WASAPI 环回自适应声学回声消除（AEC，外放时也可说话）")
+        self.mic_meter_bar = QProgressBar(minimum=0, maximum=100, value=0, textVisible=False)
+        self.mic_meter_bar.setFixedHeight(8)
+        self.mic_meter_bar.setStyleSheet("QProgressBar { background: rgba(255,255,255,14); border-radius: 4px; }"
+                                         "QProgressBar::chunk { background: #22d3ee; border-radius: 4px; }")
+        self.mic_meter_btn = QPushButton("测试麦克风")
+        self.mic_meter_btn.setCheckable(True)
+        self.mic_meter_btn.toggled.connect(self._toggle_mic_meter)
+        self._meter_stream = None
+        self._meter_level = 0.0
+        self._meter_timer = QTimer(self, interval=40, timeout=lambda: self.mic_meter_bar.setValue(int(self._meter_level * 100)))
         self.live_backend = QComboBox()
         for k, lbl in LIVE_CHOICES.items():
             self.live_backend.addItem(lbl, k)
         self.live_model = QLineEdit(placeholderText="留空用默认（gemini-4-live / gpt-realtime-2.1）")
         f2.addRow("麦克风", self.mic_device)
+        mrow2 = QHBoxLayout()
+        mrow2.addWidget(self.mic_meter_btn)
+        mrow2.addWidget(self.mic_meter_bar, 1)
+        f2.addRow("实时电平", mrow2)
         f2.addRow("拾音距离", self.mic_sens)
         f2.addRow("", self.block_sys_audio)
+        f2.addRow("", self.aec_cb)
         f2.addRow("Live 实时引擎", self.live_backend)
         f2.addRow("Live 模型", self.live_model)
         f2.addRow("语音识别", self.stt)
@@ -122,11 +144,14 @@ class SettingsDialog(QDialog):
         f2.addRow("识别 Key", self.stt_key)
         f2.addRow("语言", self.lang)
         self.stt_test_btn = QPushButton("测试语音识别")
+        self.dl_sherpa_btn = QPushButton("下载离线 SenseVoice")
+        self.dl_sherpa_btn.clicked.connect(self._download_sherpa)
         self.stt_test_out = QLabel(objectName="Muted")
         self.stt_test_out.setMinimumWidth(10)
         self.stt_test_btn.clicked.connect(self._test_stt)
         srow = QHBoxLayout()
         srow.addWidget(self.stt_test_btn)
+        srow.addWidget(self.dl_sherpa_btn)
         srow.addWidget(self.stt_test_out, 1)
         f2.addRow("", srow)
         f2.addRow("", self.tts)
@@ -216,12 +241,20 @@ class SettingsDialog(QDialog):
         if s.model:
             self.model.setCurrentText(s.model)
         self.base.setText(s.base_url)
+        self.grounder_url.setText(s.grounder_url)
+        self.grounder_model.setText(s.grounder_model)
+        self.grounder_refine.setChecked(s.grounder_refine)
         self.fmt.setCurrentIndex(max(0, self.fmt.findData(s.api_format)))
         self.space.setCurrentIndex(max(0, self.space.findData(s.coord_space)))
         self.stt.setCurrentIndex(max(0, self.stt.findData(s.stt)))
         self.mic_device.setCurrentIndex(max(0, self.mic_device.findData(s.mic_device)))
         self.mic_sens.setCurrentIndex(max(0, self.mic_sens.findData(s.mic_sensitivity)))
         self.block_sys_audio.setChecked(s.block_system_audio)
+        self.aec_cb.setChecked(s.aec_enabled)
+        from .. import sherpa_asr
+        if sherpa_asr.is_ready():
+            self.dl_sherpa_btn.setText("离线模型已就绪")
+            self.dl_sherpa_btn.setEnabled(False)
         self.live_backend.setCurrentIndex(max(0, self.live_backend.findData(s.live_backend)))
         self.live_model.setText(s.live_model)
         self.stt_model.setText(s.stt_model)
@@ -296,12 +329,16 @@ class SettingsDialog(QDialog):
         s.provider = self.provider.currentData()
         s.model = self.model.currentText().strip()
         s.base_url = self.base.text().strip()
+        s.grounder_url = self.grounder_url.text().strip()
+        s.grounder_model = self.grounder_model.text().strip()
+        s.grounder_refine = self.grounder_refine.isChecked()
         s.api_format = self.fmt.currentData()
         s.coord_space = self.space.currentData()
         s.stt = self.stt.currentData()
         s.mic_device = self.mic_device.currentData() or ""
         s.mic_sensitivity = self.mic_sens.currentData() or "near"
         s.block_system_audio = self.block_sys_audio.isChecked()
+        s.aec_enabled = self.aec_cb.isChecked()
         s.live_backend = self.live_backend.currentData()
         s.live_model = self.live_model.text().strip()
         s.stt_model = self.stt_model.text().strip()
@@ -422,6 +459,67 @@ class SettingsDialog(QDialog):
         self.stt_test_out.setToolTip(msg)
         self.stt_test_out.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.stt_test_btn.setEnabled(True)
+
+    def _toggle_mic_meter(self, on: bool):
+        if on:
+            from ..voice import RATE, analyze_voice_frame, open_mic_stream
+            self._meter_level = 0.0
+
+            def on_pcm(b: bytes):
+                v_rms, _r, _s = analyze_voice_frame(b, RATE)
+                self._meter_level = 0.55 * self._meter_level + 0.45 * min(1.0, v_rms * 16)
+
+            try:
+                self._meter_stream = open_mic_stream(self.mic_device.currentData() or "", RATE, 50, on_pcm)
+                self._meter_timer.start()
+                self.mic_meter_btn.setText("停止测试")
+            except Exception as e:  # noqa: BLE001
+                self.stt_test_out.setText(f"✕ {e}")
+                self.mic_meter_btn.setChecked(False)
+        else:
+            self._meter_timer.stop()
+            if self._meter_stream is not None:
+                try:
+                    self._meter_stream.stop()
+                    self._meter_stream.close()
+                except Exception:
+                    pass
+                self._meter_stream = None
+            self._meter_level = 0.0
+            self.mic_meter_bar.setValue(0)
+            self.mic_meter_btn.setText("测试麦克风")
+
+    def closeEvent(self, e):
+        self._toggle_mic_meter(False)
+        super().closeEvent(e)
+
+    def _download_sherpa(self):
+        self.dl_sherpa_btn.setEnabled(False)
+        self.stt_test_out.setText("准备下载 SenseVoice 模型…")
+
+        def run():
+            from PySide6.QtCore import QMetaObject, Q_ARG
+            from .. import sherpa_asr
+            try:
+                sherpa_asr.download_model(
+                    lambda msg: QMetaObject.invokeMethod(self, "_stt_test_done", Qt.QueuedConnection, Q_ARG(str, msg))
+                )
+                QMetaObject.invokeMethod(self, "_sherpa_ready", Qt.QueuedConnection)
+            except Exception as e:  # noqa: BLE001
+                QMetaObject.invokeMethod(self, "_stt_test_done", Qt.QueuedConnection, Q_ARG(str, f"✕ {e}"))
+                QMetaObject.invokeMethod(self, "_sherpa_fail", Qt.QueuedConnection)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    @Slot()
+    def _sherpa_ready(self):
+        self.dl_sherpa_btn.setText("离线模型已就绪")
+        self.dl_sherpa_btn.setEnabled(False)
+        self.stt_test_out.setText("✓ SenseVoice 离线模型已就绪，可将语音识别切为“端侧极速 SenseVoice”")
+
+    @Slot()
+    def _sherpa_fail(self):
+        self.dl_sherpa_btn.setEnabled(True)
 
     def _clear_memory(self):
         from .. import memory as _mem

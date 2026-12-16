@@ -85,7 +85,7 @@ class SafetyGate:
                 return Verdict("allow")
             if "enter" in keys and SEND_TASK.search(self.task) and focus_role in ("edit", "document", "combobox", ""):
                 return Verdict("confirm", "回车可能会发送/提交")
-        if cmd.verb in ("click", "double", "el_press", "web_click") or (cmd.verb == "hold" and cmd.args.get("key") == "mouse"):
+        if cmd.verb in ("click", "double", "el_press", "web_click", "locate") or (cmd.verb == "hold" and cmd.args.get("key") == "mouse"):
             tname = target_name or str(cmd.args.get("target", ""))
             if tname and RISKY_TARGET.search(tname):
                 return Verdict("confirm", f"终点步确认：目标是「{tname[:30]}」")

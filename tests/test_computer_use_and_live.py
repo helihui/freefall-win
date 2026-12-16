@@ -182,3 +182,41 @@ def test_privacy_mask_and_workflow_memory_and_patch(tmp_path, monkeypatch):
     assert not capture.patch_changed(a, b)
     b[10:20, 10:20] = 80
     assert capture.patch_changed(a, b)
+
+
+def test_grounder_and_adaptive_aec(monkeypatch):
+    import numpy as np
+    from freefall_win import aec, grounder
+    # 1. locate / point 语法解析
+    assert parse('locate "右上角设置齿轮"').args == {"target": "右上角设置齿轮", "action": "left"}
+    assert parse('locate "图标" double').args == {"target": "图标", "action": "double"}
+    assert parse('point "Apply button"').verb == "locate"
+    # 2. Grounder 坐标解析（JSON + UI-TARS 格式）
+    assert grounder.parse_norm_xy('{"x": 500, "y": 250, "found": true}') == (500.0, 250.0)
+    assert grounder.parse_norm_xy("<point>320 640</point>") == (320.0, 640.0)
+    assert grounder.parse_norm_xy('{"x": 0, "y": 0, "found": false}') is None
+    # 3. 两阶段精修定位
+    f = capture.Frame(Image.new("RGB", (1000, 500)), 0, 0, 2000, 1000)
+    monkeypatch.setattr(capture, "grab_raw", lambda l, t, w, h: Image.new("RGB", (w, h)))
+    calls = []
+
+    def fake_call(base, model, key, b64, target, is_gemini=False):
+        calls.append(target)
+        return '{"x": 500, "y": 500, "found": true}'
+
+    monkeypatch.setattr(grounder, "_call_vision_grounder", fake_call)
+    monkeypatch.setattr(grounder, "get_key", lambda p: "k")
+    gr = grounder.ground("设置图标", f, Settings(provider="openai", grounder_refine=True))
+    assert gr is not None and gr.refined is True and len(calls) == 2
+    assert 980 <= gr.screen_x <= 1020 and 480 <= gr.screen_y <= 520
+    # 4. 自适应回声消除（AdaptiveAEC）：收敛后显著压制纯回声
+    canceler = aec.AdaptiveAEC(rate=16000, use_loopback=False)
+    t = np.arange(800) / 16000
+    ref = (0.3 * np.sin(2 * np.pi * 600 * t)).astype(np.float32)
+    echo_pcm = (ref * 0.6 * 32767).astype(np.int16).tobytes()
+    out_pcm = echo_pcm
+    for _ in range(10):
+        out_pcm = canceler.process_frame(echo_pcm, ref=ref)
+    in_rms = float(np.sqrt(np.mean((np.frombuffer(echo_pcm, np.int16).astype(np.float32)) ** 2)))
+    out_rms = float(np.sqrt(np.mean((np.frombuffer(out_pcm, np.int16).astype(np.float32)) ** 2)))
+    assert out_rms < in_rms * 0.35, f"AEC did not attenuate echo enough: {out_rms} vs {in_rms}"

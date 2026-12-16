@@ -65,6 +65,7 @@ LIVE_CHOICES = {
 
 STT_CHOICES = {
     "auto": "自动（跟随模型提供方）",
+    "sherpa": "端侧极速 SenseVoice（Sherpa-ONNX 离线，<150ms）",
     "openai": "OpenAI 转写 (gpt-4o-mini-transcribe)",
     "gemini": "Gemini 转写",
     "groq": "Groq Whisper（极快）",
@@ -97,6 +98,9 @@ class Settings:
     intent_planning: bool = True    # 执行前先用 AI 理解用户口语并拆解步骤
     verify_actions: bool = True     # 关键动作后即时验证是否生效，未生效自动降级重试
     workflow_memory: bool = True    # 自动记忆成功的操作路径，同类任务越用越快
+    grounder_url: str = ""          # 独立 Grounding 模型地址（OpenAI 兼容 http:// 或 Dexter ws://；留空=复用主模型两阶段精修）
+    grounder_model: str = ""        # 独立 Grounding 模型名（如 UI-TARS-1.5-7B / qwen2.5vl:7b / gemini-3.5-flash-lite）
+    grounder_refine: bool = True    # 启用局部 2x 高清放大二次精修坐标
     privacy_apps: str = "1password,keepass,bitwarden"  # 隐私遮罩应用（逗号分隔，截屏前自动涂黑）
     user_takeover: bool = True      # 驾驶/演练模式下，你一动鼠标键盘就停
     live_backend: str = "vad"       # vad | gemini-live | openai-realtime
@@ -107,6 +111,7 @@ class Settings:
     mic_device: str = ""            # 留空=自动选择真实物理麦克风（自动排除虚拟回环）
     mic_sensitivity: str = "near"   # very_near(超近场) | near(近场推荐) | normal(标准)
     block_system_audio: bool = True # 电脑播放音频时自动屏蔽外放串音
+    aec_enabled: bool = True        # 启用 WASAPI 环回自适应声学回声消除 (NLMS AEC)
     language: str = "zh"            # 语音识别语言提示
     tts: bool = True
     tts_voice: str = ""
@@ -226,7 +231,7 @@ def get_key(provider: str) -> str:
     if v:
         return clean_key(v)
     p = PRESETS.get(provider)
-    envs = p.env if p else {"groq": ("GROQ_API_KEY",), "custom_stt": ("FREEFALL_STT_KEY",)}.get(provider, ())
+    envs = p.env if p else {"groq": ("GROQ_API_KEY",), "custom_stt": ("FREEFALL_STT_KEY",), "grounder": ("FREEFALL_GROUNDER_KEY",)}.get(provider, ())
     for env in envs:
         if os.environ.get(env):
             return clean_key(os.environ[env])

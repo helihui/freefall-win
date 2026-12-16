@@ -331,6 +331,9 @@ def _pick_stt(s: Settings) -> str:
     for p in ("openai", "groq", "gemini"):
         if get_key(p):
             return p
+    from . import sherpa_asr
+    if sherpa_asr.is_ready():
+        return "sherpa"
     return "local"
 
 
@@ -420,6 +423,12 @@ def transcribe(pcm: bytes, s: Settings, *, denoise: bool = True) -> str:
             raise STTError(f"语音识别失败 HTTP {r.status_code}")
         text = "".join(p.get("text", "") for c in r.json().get("candidates", [])
                        for p in c.get("content", {}).get("parts", []) if not p.get("thought")).strip()
+    elif kind == "sherpa":
+        from . import sherpa_asr
+        try:
+            text = sherpa_asr.transcribe_pcm(pcm, RATE, s.language or "auto")
+        except Exception as e:  # noqa: BLE001
+            raise STTError(str(e)) from e
     else:
         text = _local_whisper(pcm, s)
     text = text.strip().strip("。.").strip()
