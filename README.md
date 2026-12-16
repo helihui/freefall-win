@@ -47,10 +47,13 @@ flowchart LR
 - **Live 实时语音+看屏模式（接近 OpenAI Skydive）**：面板顶部一键点击 **● Live** 开启，无需按住热键：
   - **免热键持续聆听 (VAD)**：兼容任意模型（含 Meta Muse / 自定义 API / 本地模型），开口说话自动预取截屏与元素，停顿即执行。
   - **Gemini Live / OpenAI Realtime**：WebSocket 全双工实时语音 + 持续变化门控屏幕帧 + 原生 `act`/`find`/`task`/`say` 工具调用 + 实时语音回复直出扬声器。
-- **强化的 Windows 桌面操控**：
+- **强化的 Windows 桌面操控（商业级）**：
+  - **独立视觉 Grounding 通道 + 2x 高清局部精修**：支持 `locate "描述"` / `point "..."`，可对接 UI-TARS / Qwen-VL / Dexter WebSocket 或复用主模型两阶段精修，专治游戏/Canvas/无 UIA 自绘界面。
   - **UI Automation 元素表**：每轮列出前台应用的可交互元素 `#N`，支持 `press #12`、`type #3 "..."`，直接调用控件的 Invoke/Toggle/Select/Value 模式。
-  - **剪贴板高速输入**：中文与长文本自动经剪贴板 `Ctrl+V` 输入并还原原剪贴板（密码框除外），不丢字、兼容 Electron/微信/浏览器。
-  - **窗口管理与剪贴板读写**：支持 `focus_window "标题"` 直接切窗口、`clipboard` 读写系统剪贴板。
+  - **动作后即时自验证与技能记忆**：关键动作后自动比对局部像素与窗口变化，未生效 0.1s 内自动降级重试；成功路径自动沉淀为操作记忆，越用越快。
+  - **隐私窗口遮罩 + 蓝色呼吸控制边框**：黑名单应用自动涂黑且拒读 UIA；操作任意桌面应用时窗口四周亮起蓝色呼吸流光边框与状态角标。
+  - **WASAPI 环回自适应 AEC + 端侧极速 SenseVoice ASR**：实时消除电脑扬声器外放回声，支持一键下载 SenseVoice INT8 离线极速识别（<150ms），配合近场带通与 AGC 增益实现随时可打断、忽略语气词的 Live 语音体验。
+  - **剪贴板高速输入与窗口管理**：中文与长文本自动经剪贴板 `Ctrl+V` 输入并还原原剪贴板（密码框除外），支持 `focus_window "标题"` 与 `clipboard` 读写。
 - **MCP 服务器**：`python -m freefall_win mcp [--live]` 通过标准 stdio 暴露 `freefall_observe`、`freefall_act`、`freefall_run_task`、`freefall_windows`、`freefall_stop`，让 Claude Code / Cursor / Codex 直接操控 Windows。
 - **四种模式**：演练（只规划不点击）/ 后台（元素命令走 UIA，像素操作后指针归位）/ 驾驶（真鼠标真键盘）/ 引导（只讲解、指向、画圈画箭头，绝不操作）。
 - **伴随光标**：每块屏幕一个透明、鼠标穿透、置顶的覆盖层，光标会飞到要操作的位置并拖尾；聆听时光环随音量起伏、思考时流光、暂停琥珀色、出错抖动、完成绿色落地。覆盖层通过 `WDA_EXCLUDEFROMCAPTURE` **不会出现在发给模型的截图里**。
