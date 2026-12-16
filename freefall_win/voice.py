@@ -23,9 +23,9 @@ _BAD_MIC = re.compile(
 )
 
 MIC_THRESHOLDS = {
-    "very_near": 0.065,  # 超近场：需靠近麦克风清晰说话，极强抗干扰
-    "near": 0.042,       # 近场（默认）：正常坐姿近距离说话，过滤远处与背景音
-    "normal": 0.024,     # 标准：安静环境使用
+    "very_near": 0.026,  # 超近场：需靠近麦克风清晰说话，极强抗干扰
+    "near": 0.015,       # 近场（默认）：正常坐姿自然说话即可触发，过滤远处与背景音
+    "normal": 0.009,     # 标准：轻声/安静环境使用
 }
 
 
@@ -128,24 +128,20 @@ class SystemAudioMeter:
 
 
 def analyze_voice_frame(pcm: bytes, rate: int = RATE) -> tuple[float, float, np.ndarray]:
-    """分析一帧 PCM16 音频，返回 (人声带通 RMS 0..1, 人声能量占比 0..1, 幅度谱)。
-    高通去低频 + 300-3400Hz 人声带通，可有效过滤风扇声、桌面震动、键盘敲击与远场杂音。"""
+    """分析一帧 PCM16 音频，返回 (150-3600Hz 真实人声 RMS 0..1, 人声能量占比 0..1, 幅度谱)。
+    直接按频域人声带通计算，人声零衰减，同时彻底排除 <150Hz 风扇/电源低频噪声。"""
     a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
     if a.size < 32:
         return 0.0, 0.0, np.zeros(1, dtype=np.float32)
     a = a - float(np.mean(a))
-    # 轻量预加重 / 高通：削弱 <150Hz 低频轰鸣与电源嗡嗡声
-    hp = np.empty_like(a)
-    hp[0] = a[0]
-    hp[1:] = a[1:] - 0.92 * a[:-1]
-    spec = np.abs(np.fft.rfft(hp * np.hanning(hp.size)))
-    freqs = np.fft.rfftfreq(hp.size, d=1.0 / rate)
+    spec = np.abs(np.fft.rfft(a * np.hanning(a.size)))
+    freqs = np.fft.rfftfreq(a.size, d=1.0 / rate)
     power = spec * spec
     total = float(np.sum(power)) + 1e-12
-    mask = (freqs >= 300.0) & (freqs <= 3400.0)
+    mask = (freqs >= 150.0) & (freqs <= 3600.0)
     voice_power = float(np.sum(power[mask]))
     voice_ratio = voice_power / total
-    full_rms = float(np.sqrt(np.mean(hp * hp)))
+    full_rms = float(np.sqrt(np.mean(a * a)))
     voice_rms = full_rms * float(np.sqrt(max(0.0, min(1.0, voice_ratio))))
     return voice_rms, voice_ratio, spec.astype(np.float32)
 

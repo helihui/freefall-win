@@ -294,12 +294,12 @@ class VADLiveSession:
             v_rms, v_ratio, _spec = analyze_voice_frame(chunk, RATE)
             self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 12)
 
-            # 动态近场门槛：基础近场门槛 + 自适应环境噪声 + 电脑外放强压制
-            thr = max(base_thr, noise_floor * 3.0)
-            if self.s.block_system_audio and sys_peak > 0.015:
-                thr = max(thr, base_thr * 2.2 + sys_peak * 0.22)
+            # 动态近场门槛：基础近场门槛 + 自适应环境噪声 + 电脑外放压制
+            thr = max(base_thr, noise_floor * 2.5)
+            if self.s.block_system_audio and sys_peak > 0.025:
+                thr = max(thr, base_thr * 1.8 + sys_peak * 0.14)
 
-            is_near_voice = (v_rms > thr) and (v_ratio >= 0.42)
+            is_near_voice = (v_rms > thr) and (v_ratio >= 0.35)
 
             if not speaking:
                 pre_buf.append(chunk)
@@ -307,7 +307,7 @@ class VADLiveSession:
                     pre_buf.pop(0)
                 if is_near_voice:
                     hit_streak += 1
-                    if hit_streak >= 3:  # 连续 150ms 都是近场人声才触发（过滤敲键盘/点鼠标/瞬态杂音）
+                    if hit_streak >= 2:  # 连续 100ms 都是近场人声即触发
                         speaking = True
                         speech_buf = list(pre_buf)
                         silence_chunks = 0
@@ -316,15 +316,15 @@ class VADLiveSession:
                         self.agent.emit("state", {"state": "listening", "text": "正在听你说话…"})
                 else:
                     hit_streak = 0
-                    if sys_peak <= 0.015:
+                    if sys_peak <= 0.025:
                         noise_floor = 0.96 * noise_floor + 0.04 * v_rms
             else:
                 speech_buf.append(chunk)
-                if v_rms > thr * 0.62 and v_ratio >= 0.35:
+                if v_rms > thr * 0.55 and v_ratio >= 0.28:
                     silence_chunks = 0
                 else:
                     silence_chunks += 1
-                if silence_chunks >= 17 or len(speech_buf) >= 360:
+                if silence_chunks >= 15 or len(speech_buf) >= 360:
                     pcm = b"".join(speech_buf)
                     speaking = False
                     speech_buf = []
