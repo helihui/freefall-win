@@ -37,8 +37,8 @@ def list_microphones() -> list[tuple[int, str]]:
         apis = {i: sd.query_hostapis(i)["name"] for i in range(len(sd.query_hostapis()))}
     except Exception:
         return []
-    # 按设备名去重，优先 MME / WASAPI（比 WDM-KS 兼容性更好）
-    order = {"Windows WASAPI": 0, "MME": 1, "Windows DirectSound": 2}
+    # 按设备名去重，优先 MME / DirectSound（自动支持 16kHz 重采样，避免 WASAPI -9997 采样率报错）
+    order = {"MME": 0, "Windows DirectSound": 1, "Windows WASAPI": 2}
     picked: dict[str, tuple[int, int, str]] = {}
     for idx, d in enumerate(devs):
         if d.get("max_input_channels", 0) <= 0:
@@ -198,6 +198,49 @@ def denoise_pcm(pcm: bytes, noise_spec: np.ndarray | None = None, rate: int = RA
     return (out * 32767.0).astype(np.int16).tobytes()
 
 
+def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
+    """将单声道 PCM16 从 src_rate 线性重采样到 dst_rate。"""
+    if src_rate == dst_rate or not pcm:
+        return pcm
+    a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+    if a.size < 2:
+        return pcm
+    n_out = max(1, int(round(a.size * dst_rate / src_rate)))
+    x_old = np.linspace(0.0, 1.0, a.size, endpoint=False)
+    x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
+    out = np.interp(x_new, x_old, a)
+    return np.clip(out, -32768, 32767).astype(np.int16).tobytes()
+
+
+def open_mic_stream(device_name: str, target_rate: int, block_ms: int, on_pcm):
+    """打开真实物理麦克风流；若设备不支持 target_rate（如 WASAPI 仅支持 48kHz），
+    自动改用设备原生采样率并实时重采样到 target_rate，确保永不报 -9997。"""
+    import sounddevice as sd
+    dev = pick_mic_index(device_name)
+
+    def _open(rate: int):
+        bs = max(160, int(rate * block_ms / 1000))
+
+        def cb(indata, frames, t, status):
+            b = bytes(indata)
+            if rate != target_rate:
+                b = resample_pcm16(b, rate, target_rate)
+            on_pcm(b)
+
+        st = sd.RawInputStream(device=dev, samplerate=rate, channels=1, dtype="int16", blocksize=bs, callback=cb)
+        st.start()
+        return st
+
+    try:
+        return _open(target_rate)
+    except Exception:
+        info = sd.query_devices(dev, "input") if dev is not None else sd.query_devices(kind="input")
+        native = int(round(info.get("default_samplerate") or 48000))
+        if native != target_rate:
+            return _open(native)
+        raise
+
+
 class Recorder:
     def __init__(self, device_name: str = ""):
         self.device_name = device_name
@@ -207,23 +250,19 @@ class Recorder:
         self.error = ""
 
     def start(self, device_name: str | None = None) -> bool:
-        import sounddevice as sd
         if device_name is not None:
             self.device_name = device_name
         self.chunks = []
         self.level = 0.0
         self.error = ""
 
-        def cb(indata, frames, t, status):
-            b = bytes(indata)
+        def on_pcm(b: bytes):
             self.chunks.append(b)
             v_rms, _ratio, _spec = analyze_voice_frame(b, RATE)
             self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 14)
 
         try:
-            dev = pick_mic_index(self.device_name)
-            self.stream = sd.RawInputStream(device=dev, samplerate=RATE, channels=1, dtype="int16", blocksize=800, callback=cb)
-            self.stream.start()
+            self.stream = open_mic_stream(self.device_name, RATE, 50, on_pcm)
             return True
         except Exception as e:  # noqa: BLE001
             self.error = f"麦克风打不开：{e}"

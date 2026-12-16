@@ -23,7 +23,7 @@ from . import capture, uia, win32
 from .agent import Agent
 from .config import Settings, get_key
 from .voice import (MIC_THRESHOLDS, RATE, Speaker, STTError, SystemAudioMeter,
-                    analyze_voice_frame, denoise_pcm, pick_mic_index, transcribe)
+                    analyze_voice_frame, denoise_pcm, open_mic_stream, transcribe)
 
 LIVE_SYSTEM = (
     "You are Freefall Live, a real-time voice and screen assistant on Windows. "
@@ -254,16 +254,10 @@ class VADLiveSession:
             self._stream = None
 
     def _run(self) -> None:
-        import sounddevice as sd
         q: queue.Queue[bytes] = queue.Queue()
 
-        def cb(indata, frames, t, status):
-            q.put(bytes(indata))
-
-        dev = pick_mic_index(self.s.mic_device)
         try:
-            self._stream = sd.RawInputStream(device=dev, samplerate=RATE, channels=1, dtype="int16", blocksize=800, callback=cb)
-            self._stream.start()
+            self._stream = open_mic_stream(self.s.mic_device, RATE, 50, q.put)
         except Exception as e:  # noqa: BLE001
             self.agent.emit("error", {"text": f"持续聆听无法打开麦克风：{e}"})
             self.active = False
@@ -396,8 +390,7 @@ class GeminiLiveSession:
         base_thr = MIC_THRESHOLDS.get(self.s.mic_sensitivity, MIC_THRESHOLDS["near"])
         gate_hold = [0.0]
 
-        def mic_cb(indata, frames, t, status):
-            b = bytes(indata)
+        def mic_cb(b: bytes):
             v_rms, v_ratio, _ = analyze_voice_frame(b, 16000)
             self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 12)
             sys_peak = meter.peak() if meter is not None else 0.0
@@ -425,8 +418,7 @@ class GeminiLiveSession:
                 await asyncio.wait_for(ws.recv(), timeout=15)  # setupComplete
                 out.start()
                 screen.start()
-                mic = sd.RawInputStream(device=pick_mic_index(self.s.mic_device), samplerate=16000, channels=1, dtype="int16", blocksize=1600, callback=mic_cb)
-                mic.start()
+                mic = open_mic_stream(self.s.mic_device, 16000, 100, mic_cb)
                 self.agent.emit("state", {"state": "listening", "text": "Gemini Live 已连接，直接说话"})
 
                 async def send_audio():
@@ -544,8 +536,7 @@ class OpenAIRealtimeSession:
         base_thr = MIC_THRESHOLDS.get(self.s.mic_sensitivity, MIC_THRESHOLDS["near"])
         gate_hold = [0.0]
 
-        def mic_cb(indata, frames, t, status):
-            b = bytes(indata)
+        def mic_cb(b: bytes):
             v_rms, v_ratio, _ = analyze_voice_frame(b, 24000)
             self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 12)
             sys_peak = meter.peak() if meter is not None else 0.0
@@ -576,8 +567,7 @@ class OpenAIRealtimeSession:
                 }))
                 out.start()
                 screen.start()
-                mic = sd.RawInputStream(device=pick_mic_index(self.s.mic_device), samplerate=24000, channels=1, dtype="int16", blocksize=2400, callback=mic_cb)
-                mic.start()
+                mic = open_mic_stream(self.s.mic_device, 24000, 100, mic_cb)
                 self.agent.emit("state", {"state": "listening", "text": "OpenAI Realtime 已连接，直接说话"})
 
                 async def send_audio():
