@@ -32,6 +32,7 @@ class Panel(QWidget):
         self._drag_pos: QPoint | None = None
         self._moved_by_user = False
         self.setFixedWidth(460)
+        self.setMaximumHeight(540)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 14)
@@ -113,6 +114,7 @@ class Panel(QWidget):
         trow = QHBoxLayout()
         self.task = QLabel("最近的任务", objectName="Task")
         self.task.setWordWrap(True)
+        self.task.setMaximumHeight(46)
         self.stop = QPushButton("停止", objectName="Danger")
         self.stop.clicked.connect(self.stop_clicked)
         self.stop.hide()
@@ -120,7 +122,7 @@ class Panel(QWidget):
         trow.addWidget(self.stop)
         lay.addLayout(trow)
         self.steps = QListWidget()
-        self.steps.setMinimumHeight(170)
+        self.steps.setFixedHeight(220)
         self.steps.setWordWrap(True)
         self.steps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.steps.setVerticalScrollMode(QListWidget.ScrollPerPixel)
@@ -194,6 +196,9 @@ class Panel(QWidget):
 
     def mouseMoveEvent(self, e):
         if self._drag_pos is not None and (e.buttons() & Qt.LeftButton):
+            # 拖动中保持紧凑尺寸，不让跨屏 DPI 事件撑大窗口
+            if self.height() > 540:
+                self.resize(460, 520)
             self.move(e.globalPosition().toPoint() - self._drag_pos)
             self._moved_by_user = True
             e.accept()
@@ -202,7 +207,24 @@ class Panel(QWidget):
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton:
             self._drag_pos = None
+            self._clamp_to_screen()
         super().mouseReleaseEvent(e)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.height() > 540:
+            QTimer.singleShot(0, self._clamp_to_screen)
+
+    def _clamp_to_screen(self):
+        scr = QGuiApplication.screenAt(self.frameGeometry().center()) or QGuiApplication.primaryScreen()
+        g = scr.availableGeometry()
+        max_h = min(540, g.height() - 16)
+        if self.height() > max_h:
+            self.resize(460, max_h)
+        x = max(g.left(), min(g.right() - self.width(), self.x()))
+        y = max(g.top(), min(g.bottom() - self.height(), self.y()))
+        if x != self.x() or y != self.y():
+            self.move(x, y)
 
     def popup(self, near_tray: bool = True):
         fg = win32.foreground_window()
@@ -217,6 +239,7 @@ class Panel(QWidget):
             else:
                 x, y = g.center().x() - self.width() // 2, g.top() + int(g.height() * 0.18)
             self.move(x, y)
+        self._clamp_to_screen()
         self.show()
         self.raise_()
         self.activateWindow()
