@@ -69,10 +69,29 @@ _STOP_WORDS = re.compile(
     r"^(?:停|停下|停止|别动|别点了|先停|暂停|取消|算了|不要了|打住|stop|cancel|abort|wait|pause)[。！!.,，\s]*$",
     re.I,
 )
+# 无意义语气词、拟声词、单字感叹词（及其叠词）：不触发打断，也不作为任务发送给模型
+_FILLER_WORDS = re.compile(
+    r"^(?:(?:嗯|啊|哦|喔|噢|呃|额|诶|哎|唉|哇|呀|哈|呵|嘿|喂|咳|嘶|唔|呐|嘛|啦|呢|吧|么|哟|呦|咦|哼|啧|呸|em+)+|"
+    r"嗯哼|啊哈|哦哦|哎呀|哎哟|我的天|天哪|好吧|行吧|好的吧|没事|没事儿|没什么|随便|哈哈+|呵呵+|嘿嘿+|"
+    r"(?:uh+|um+|erm+|hmm+|hm+|ah+|oh+|eh+|mm+|mhm|huh|wow|oops|yeah|yep|nope|okay|ok|well|haha+)+)"
+    r"[。！!？?.,，~～…\s]*$",
+    re.I,
+)
 
 
 def is_stop_command(text: str) -> bool:
     return bool(_STOP_WORDS.match((text or "").strip()))
+
+
+def is_filler_speech(text: str) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return True
+    # 去掉纯标点和空白后为空
+    stripped = re.sub(r"[\s，。！？、,.!?;；:：~～…\"'“”‘’]+", "", t)
+    if not stripped:
+        return True
+    return bool(_FILLER_WORDS.match(t))
 
 
 def find_element(query: str, elements: list[uia.Element]) -> uia.Element | None:
@@ -307,17 +326,16 @@ class VADLiveSession:
                     pre_buf.pop(0)
                 if is_near_voice:
                     hit_streak += 1
-                    if hit_streak >= 2:  # 连续 100ms 近场人声即触发 / 打断
+                    if hit_streak >= 2:  # 连续 100ms 近场人声即开始收音；任务执行中先不强停，等识别确认非语气词再打断
                         if self.speaker and self.speaker.speaking:
                             self.speaker.stop()
-                        if self.agent.busy:
-                            self.agent.cancel("你开口打断了")
                         speaking = True
                         speech_buf = list(pre_buf)
                         silence_chunks = 0
                         hit_streak = 0
-                        self.agent.prefetch()
-                        self.agent.emit("state", {"state": "listening", "text": "正在听你说话…"})
+                        if not self.agent.busy:
+                            self.agent.prefetch()
+                            self.agent.emit("state", {"state": "listening", "text": "正在听你说话…"})
                 else:
                     hit_streak = 0
                     if sys_peak <= 0.025 and not tts_busy:
@@ -335,16 +353,22 @@ class VADLiveSession:
                     speech_buf = []
                     silence_chunks = 0
                     if len(pcm) >= RATE * 2 * 0.35:
-                        self.agent.emit("state", {"state": "thinking", "text": "识别中…"})
+                        if not self.agent.busy:
+                            self.agent.emit("state", {"state": "thinking", "text": "识别中…"})
                         try:
                             clean = denoise_pcm(pcm, rate=RATE)
                             text = transcribe(clean, self.s, denoise=False)
-                            if not text:
-                                self.agent.emit("state", {"state": "listening", "text": "近场聆听中…"})
+                            if not text or is_filler_speech(text):
+                                # 语气词/无意义杂音：直接忽略，绝不打断正在执行的任务
+                                if not self.agent.busy:
+                                    self.agent.emit("state", {"state": "listening", "text": "近场聆听中…"})
                             elif is_stop_command(text):
                                 self.agent.cancel("已按语音停止")
                                 self.agent.emit("state", {"state": "paused", "text": "已停止，继续聆听…"})
                             else:
+                                # 确认为有意义的新指令/补充：如果正在执行则立刻打断并融合重规划
+                                if self.agent.busy:
+                                    self.agent.cancel("收到新语音指令，切换执行")
                                 self.on_transcript(text)
                         except STTError as e:
                             self.agent.emit("error", {"text": str(e)})
