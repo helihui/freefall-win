@@ -219,14 +219,11 @@ class FreefallApp:
         self.submit(text, self.ptt_pointer)
 
     def submit(self, text: str, pointer=None):
-        if self.agent.busy:
-            self.overlay.set_state("error", "正在执行上一个任务（Esc 连按两次停止）", hold=2.5)
-            return
         self.idle_clear.stop()
         self.overlay.clear_inks()
         self.panel.start_task(text)
         self.overlay.set_state("thinking", f"“{text}”")
-        self.agent.submit(text, pointer)
+        self.agent.submit(text, pointer, interrupt=True)
 
     def _kill(self):
         self.speaker.stop()

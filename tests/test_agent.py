@@ -54,6 +54,8 @@ def _setup(monkeypatch, settings, turns, confirm=lambda d, r: True):
     monkeypatch.setattr(win32, "active_app", lambda: ("notepad.exe", "无标题"))
     monkeypatch.setattr(win32, "running_apps", lambda: [("notepad.exe", "无标题", "C:\\Windows\\notepad.exe")])
     monkeypatch.setattr(A, "installed_apps", lambda: [("记事本", "Microsoft.WindowsNotepad")])
+    from freefall_win import executor as EX
+    monkeypatch.setattr(EX, "start_apps", lambda refresh=False: [("记事本", "Microsoft.WindowsNotepad")])
     monkeypatch.setattr(win32, "cursor_pos", lambda: (600, 500))
     monkeypatch.setattr(capture, "capture", lambda m, e=1280: capture.Frame(Image.new("RGB", (1000, 500)), 100, 0, 2000, 1000))
     monkeypatch.setattr(capture, "wait_settled", lambda *a, **k: 0.0)
@@ -160,3 +162,23 @@ def test_stop(monkeypatch):
             break
         time.sleep(0.01)
     assert not ag.busy and ag.executor.calls == [("release_everything",)] * len(ag.executor.calls)
+
+
+def test_interrupt_and_multi_utterance_merge(monkeypatch):
+    s = Settings(provider="openai", coord_space="pixels", mode="drive")
+    ag, events, _ = _setup(monkeypatch, s, [["wait 5000", "click 1 1"], ['done "已融合执行"']])
+    assert ag.submit("帮我打开记事本准备写东西", interrupt=True)
+    for _ in range(100):
+        if ag.provider.contexts:
+            break
+        time.sleep(0.02)
+    # 执行中途打断并补充第二句话
+    assert ag.submit("写一首关于春天的诗", interrupt=True)
+    for _ in range(300):
+        if not ag.busy:
+            break
+        time.sleep(0.01)
+    assert not ag.busy
+    ctx = ag.provider.contexts[-1]
+    assert "帮我打开记事本准备写东西" in ctx and "写一首关于春天的诗" in ctx
+    assert "User spoke multiple consecutive utterances" in ctx

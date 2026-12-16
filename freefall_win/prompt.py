@@ -28,8 +28,8 @@ note "text"               (remember something for later turns)
 done "summary"            (the whole task is complete; summary in the user's language)
 
 How to work:
-- Start with the single most useful command immediately; speed matters.
-- Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
+- First silently interpret the user's raw speech/text: fix ASR typos or stray punctuation, infer omitted words, and if recent follow-up utterances are present, merge or override the prior task intelligently (skip already-completed steps).
+- Start with the single most useful command immediately; speed matters. Emit confident sequential steps together (up to 6 lines, e.g. click + type + press enter) in ONE turn to minimize round-trips.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
 - Prefer the visible UI and its accessibility buttons for app operations; use open "..." only to launch an app when no suitable app is already running. For websites, use the browser only when no suitable local app can do the task.
 - After typing into a search or address box, press enter yourself.
@@ -136,9 +136,15 @@ def build_intent_context(task: str, windows: list[str], installed: list[str]) ->
 def build_context(*, task: str, width: int, height: int, turn: int, max_turns: int, app: str, title: str,
                   cursor: tuple[int, int] | None, elements: list[str], held: list[str], confirmed: list[str],
                   feedback: list[str], notes: list[str], space: str, mode: str, history: list[str],
-                  windows: list[str] | None = None, som: bool = False, plan: str = "", web_state: str = "") -> str:
+                  windows: list[str] | None = None, som: bool = False, plan: str = "", web_state: str = "",
+                  utterances: list[str] | None = None, prior_steps: list[str] | None = None) -> str:
     grid = space == "norm1000"
     lines = [f"{'User asks' if mode == 'guide' else 'Task'}: {task}"]
+    if utterances and len(utterances) > 1:
+        lines.append("User spoke multiple consecutive utterances (semantically merge supplements, or follow corrections if the user changed their mind):\n"
+                     + "\n".join(f"  {i+1}. {u}" for i, u in enumerate(utterances)))
+        if prior_steps:
+            lines.append("Already executed from the previous utterance (do not repeat unless needed): " + "; ".join(prior_steps[-8:]))
     if plan:
         lines.append("Understood intent, route & plan (follow this closely):\n" + plan)
     if web_state:

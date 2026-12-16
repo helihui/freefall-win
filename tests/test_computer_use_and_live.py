@@ -144,3 +144,11 @@ def test_voice_near_field_and_denoise():
     assert v_ratio > 0.90 and v_rms > voice.MIC_THRESHOLDS["near"]
     clean = voice.denoise_pcm(v * 20)
     assert len(clean) == len(v) * 20
+    # AGC 应显著放大带停顿的轻声人声
+    silence = np.zeros(4000, dtype=np.int16).tobytes()
+    soft = silence + (0.02 * np.sin(2 * np.pi * 1000 * t) * 32767).astype(np.int16).tobytes() * 15 + silence
+    boosted = voice.denoise_pcm(soft)
+    assert np.abs(np.frombuffer(boosted, np.int16)).mean() > np.abs(np.frombuffer(soft, np.int16)).mean() * 3.0
+    # 停止词识别
+    assert live.is_stop_command("停") and live.is_stop_command("别动！") and live.is_stop_command("stop")
+    assert not live.is_stop_command("打开记事本")

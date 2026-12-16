@@ -147,15 +147,17 @@ def analyze_voice_frame(pcm: bytes, rate: int = RATE) -> tuple[float, float, np.
 
 
 def denoise_pcm(pcm: bytes, noise_spec: np.ndarray | None = None, rate: int = RATE) -> bytes:
-    """频谱门控降噪 + 100Hz 高通滤波（纯 numpy，毫秒级），压低背景稳态噪声保留清晰人声。"""
+    """温和频谱降噪 + 自动增益归一化（AGC），显著提高收音清晰度同时保留轻声辅音。"""
     a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
     if a.size < 512:
         return pcm
-    # 一阶高通（约 100Hz）去掉低频底噪和喷麦
+    a = a - float(np.mean(a))
+    # 80Hz 温和去直流与低频底噪，不损伤人声基频
     hp = np.empty_like(a)
     hp[0] = a[0]
-    hp[1:] = a[1:] - 0.95 * a[:-1]
-    # STFT 谱减降噪（窗长 512，步长 256）
+    hp[1:] = a[1:] - 0.90 * a[:-1]
+    # 仅保留高通与原信号混合（避免过度衰减低频人声厚度）
+    hp = 0.65 * a + 0.35 * hp
     win_len, hop = 512, 256
     win = np.hanning(win_len).astype(np.float32)
     pad = (hop - (hp.size - win_len) % hop) % hop
@@ -169,17 +171,15 @@ def denoise_pcm(pcm: bytes, noise_spec: np.ndarray | None = None, rate: int = RA
     stft = np.fft.rfft(frames, axis=1)
     mag = np.abs(stft)
     phase = np.angle(stft)
-    # 估计噪声底谱：用外部静默谱或取各频点能量最低的 20% 分位
     if noise_spec is not None and noise_spec.size == mag.shape[1]:
-        noise = noise_spec.reshape(1, -1) * 1.35
+        noise = noise_spec.reshape(1, -1) * 1.15
     else:
-        noise = np.percentile(mag, 20, axis=0, keepdims=True) * 1.45
-    # 柔和维纳增益，避免音乐噪声失真
+        noise = np.percentile(mag, 15, axis=0, keepdims=True) * 1.2
+    # 温和谱减（最低增益 0.25，防止抹糊轻声字词）
     snr = np.maximum(mag - noise, 0.0) / (mag + 1e-8)
-    gain = np.maximum(0.12, snr)
-    # 同时衰减 <120Hz 和 >6500Hz 的非人声频段
+    gain = np.maximum(0.25, snr)
     freqs = np.fft.rfftfreq(win_len, d=1.0 / rate)
-    band = np.where((freqs >= 120) & (freqs <= 6500), 1.0, 0.2).reshape(1, -1)
+    band = np.where((freqs >= 90) & (freqs <= 7500), 1.0, 0.3).reshape(1, -1)
     clean_stft = (mag * gain * band) * np.exp(1j * phase)
     clean_frames = np.fft.irfft(clean_stft, axis=1) * win
     out = np.zeros(sig.size, dtype=np.float32)
@@ -189,8 +189,14 @@ def denoise_pcm(pcm: bytes, noise_spec: np.ndarray | None = None, rate: int = RA
         s0 = i * hop
         out[s0:s0 + win_len] += clean_frames[i]
         norm[s0:s0 + win_len] += w2
-    out = out / np.maximum(norm, 1e-6)
-    out = np.clip(out[:hp.size], -1.0, 1.0)
+    out = (out / np.maximum(norm, 1e-6))[:hp.size]
+    # 自动增益（AGC）：把轻声人声拉到清晰响度（目标 RMS ~0.14，上限 6 倍放大，软限幅防削波）
+    rms = float(np.sqrt(np.mean(out * out))) + 1e-8
+    peak = float(np.max(np.abs(out))) + 1e-8
+    gain_agc = min(6.0, 0.14 / rms, 0.90 / peak)
+    if gain_agc > 1.05:
+        out = np.tanh(out * gain_agc * 1.05) / np.tanh(1.05)
+    out = np.clip(out, -1.0, 1.0)
     return (out * 32767.0).astype(np.int16).tobytes()
 
 

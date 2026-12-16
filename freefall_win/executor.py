@@ -136,14 +136,14 @@ class Executor:
         down, up = BUTTONS[button]
         with self._restore_after():
             self._goto(x, y)
-            time.sleep(0.03)
+            time.sleep(0.015)
             for _ in range(count):
                 self._inject([_mouse(down)])
-                time.sleep(0.015)
+                time.sleep(0.008)
                 self._inject([_mouse(up)])
                 if count > 1:
-                    time.sleep(0.03)
-            time.sleep(0.06)  # 给 Electron/浏览器输入框完成聚焦的时间
+                    time.sleep(0.02)
+            time.sleep(0.03)
         return "ok"
 
     def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left") -> str:
@@ -211,11 +211,16 @@ class Executor:
         if allow_paste and (len(text) > 12 or any(ord(c) > 127 for c in text)):
             old = win32.clipboard_get()
             if win32.clipboard_set(text):
-                time.sleep(0.05)
+                time.sleep(0.02)
                 self.press(["ctrl", "v"])
-                time.sleep(0.28)  # 给 Electron/Chromium 异步读取剪贴板的充足时间
-                if old and old != text and win32.clipboard_get() == text:
-                    win32.clipboard_set(old)
+                time.sleep(0.08)
+                # 后台异步延迟还原旧剪贴板，既给 Electron 充足读取时间又实现主流程 0 阻塞
+                if old and old != text:
+                    def _restore_clip(prev=old, cur=text):
+                        time.sleep(0.35)
+                        if win32.clipboard_get() == cur:
+                            win32.clipboard_set(prev)
+                    threading.Thread(target=_restore_clip, daemon=True).start()
                 return "ok"
         chunk: list[INPUT] = []
         for ch in text.replace("\r\n", "\n"):
@@ -247,12 +252,12 @@ class Executor:
         if mods and main:
             for m in mods:
                 self._inject([_key(K.VK[m], False, m in K.EXTENDED)])
-            time.sleep(0.025)
+            time.sleep(0.012)
             for k in main:
                 self._inject([_key(K.VK[k], False, k in K.EXTENDED)])
-                time.sleep(0.015)
+                time.sleep(0.010)
                 self._inject([_key(K.VK[k], True, k in K.EXTENDED)])
-            time.sleep(0.025)
+            time.sleep(0.012)
             for m in reversed(mods):
                 self._inject([_key(K.VK[m], True, m in K.EXTENDED)])
             return "ok"
@@ -330,7 +335,7 @@ class Executor:
         if not hit:
             return f"error: 找不到标题或进程含「{target}」的窗口"
         self._mark()
-        time.sleep(0.15)
+        time.sleep(0.06)
         return "ok"
 
 

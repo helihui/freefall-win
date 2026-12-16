@@ -65,6 +65,14 @@ LIVE_TOOLS = [
 ]
 
 _AT_REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\')')
+_STOP_WORDS = re.compile(
+    r"^(?:停|停下|停止|别动|别点了|先停|暂停|取消|算了|不要了|打住|stop|cancel|abort|wait|pause)[。！!.,，\s]*$",
+    re.I,
+)
+
+
+def is_stop_command(text: str) -> bool:
+    return bool(_STOP_WORDS.match((text or "").strip()))
 
 
 def find_element(query: str, elements: list[uia.Element]) -> uia.Element | None:
@@ -278,36 +286,32 @@ class VADLiveSession:
                 chunk = q.get(timeout=0.1)
             except queue.Empty:
                 continue
-            # 1. 任务执行中或软件自身正在播报 TTS（含尾音 0.55 秒）：完全闭麦防自激
-            tts_busy = bool(self.speaker and (self.speaker.speaking or time.monotonic() - self.speaker.last_spoke_at < 0.55))
-            if self.agent.busy or tts_busy:
-                speaking = False
-                speech_buf.clear()
-                pre_buf.clear()
-                hit_streak = 0
-                silence_chunks = 0
-                self.level = 0.0
-                continue
 
-            # 2. 检测电脑扬声器是否正在外放（视频/音乐/系统音）
+            tts_busy = bool(self.speaker and (self.speaker.speaking or time.monotonic() - self.speaker.last_spoke_at < 0.45))
             sys_peak = meter.peak() if meter is not None else 0.0
             v_rms, v_ratio, _spec = analyze_voice_frame(chunk, RATE)
-            self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 12)
+            self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 14)
 
-            # 动态近场门槛：基础近场门槛 + 自适应环境噪声 + 电脑外放压制
+            # 动态近场门槛：基础门槛 + 环境底噪 + 电脑外放压制；播报/执行中用稍高门槛支持随时 Barge-In 打断
             thr = max(base_thr, noise_floor * 2.5)
             if self.s.block_system_audio and sys_peak > 0.025:
                 thr = max(thr, base_thr * 1.8 + sys_peak * 0.14)
+            if tts_busy:
+                thr = max(thr, base_thr * 1.8)  # 防止自身 TTS 回声自激，但用户开口依然可立即打断
 
             is_near_voice = (v_rms > thr) and (v_ratio >= 0.35)
 
             if not speaking:
                 pre_buf.append(chunk)
-                if len(pre_buf) > 8:  # 保留 400ms 开头
+                if len(pre_buf) > 8:  # 保留 400ms 开头，打断也不吃第一个字
                     pre_buf.pop(0)
                 if is_near_voice:
                     hit_streak += 1
-                    if hit_streak >= 2:  # 连续 100ms 都是近场人声即触发
+                    if hit_streak >= 2:  # 连续 100ms 近场人声即触发 / 打断
+                        if self.speaker and self.speaker.speaking:
+                            self.speaker.stop()
+                        if self.agent.busy:
+                            self.agent.cancel("你开口打断了")
                         speaking = True
                         speech_buf = list(pre_buf)
                         silence_chunks = 0
@@ -316,7 +320,7 @@ class VADLiveSession:
                         self.agent.emit("state", {"state": "listening", "text": "正在听你说话…"})
                 else:
                     hit_streak = 0
-                    if sys_peak <= 0.025:
+                    if sys_peak <= 0.025 and not tts_busy:
                         noise_floor = 0.96 * noise_floor + 0.04 * v_rms
             else:
                 speech_buf.append(chunk)
@@ -324,20 +328,24 @@ class VADLiveSession:
                     silence_chunks = 0
                 else:
                     silence_chunks += 1
-                if silence_chunks >= 15 or len(speech_buf) >= 360:
+                # 停顿 550ms（11 帧）快速断句，大幅降低等待延迟
+                if silence_chunks >= 11 or len(speech_buf) >= 360:
                     pcm = b"".join(speech_buf)
                     speaking = False
                     speech_buf = []
                     silence_chunks = 0
-                    if len(pcm) >= RATE * 2 * 0.45:
-                        self.agent.emit("state", {"state": "thinking", "text": "降噪识别中…"})
+                    if len(pcm) >= RATE * 2 * 0.35:
+                        self.agent.emit("state", {"state": "thinking", "text": "识别中…"})
                         try:
                             clean = denoise_pcm(pcm, rate=RATE)
                             text = transcribe(clean, self.s, denoise=False)
-                            if text:
-                                self.on_transcript(text)
-                            else:
+                            if not text:
                                 self.agent.emit("state", {"state": "listening", "text": "近场聆听中…"})
+                            elif is_stop_command(text):
+                                self.agent.cancel("已按语音停止")
+                                self.agent.emit("state", {"state": "paused", "text": "已停止，继续聆听…"})
+                            else:
+                                self.on_transcript(text)
                         except STTError as e:
                             self.agent.emit("error", {"text": str(e)})
                         except Exception as e:  # noqa: BLE001

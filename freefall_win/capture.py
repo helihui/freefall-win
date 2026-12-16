@@ -42,7 +42,7 @@ class Frame:
     def height(self) -> int:
         return self.image.height
 
-    def jpeg(self, quality: int = 78) -> bytes:
+    def jpeg(self, quality: int = 72) -> bytes:
         if self._jpeg is None:
             buf = io.BytesIO()
             self.image.save(buf, "JPEG", quality=quality, optimize=False)
@@ -110,7 +110,7 @@ def _thumb(m: win32.Monitor) -> np.ndarray:
     return a[::8, ::8, 1].astype(np.int16)  # 1/64 采样的绿色通道，足够判断变化
 
 
-def wait_settled(monitor: win32.Monitor, max_s: float = 1.5, min_s: float = 0.08, interval: float = 0.05,
+def wait_settled(monitor: win32.Monitor, max_s: float = 0.7, min_s: float = 0.04, interval: float = 0.03,
                  stop: threading.Event | None = None) -> float:
     """等画面稳定（连续两次几乎无变化），返回等待秒数。网页加载、窗口动画都会被等到。"""
     t0 = time.perf_counter()
@@ -170,7 +170,7 @@ def annotate_som(frame: Frame, elements: list) -> bytes:
         draw.rectangle([tx, ty, tx + tw, ty + th], fill=(*col, 235))
         draw.text((tx + 3, ty + 1), tag, fill=(255, 255, 255, 255), font=font)
     buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=80, optimize=False)
+    img.save(buf, "JPEG", quality=74, optimize=False)
     return buf.getvalue()
 
 

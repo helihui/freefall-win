@@ -91,7 +91,7 @@ class Settings:
     mode: str = "drive"
     confirmations: bool = True
     max_turns: int = 25
-    image_max: int = 1280
+    image_max: int = 1024
     use_elements: bool = True
     som_overlay: bool = True        # Set-of-Mark：在发给模型的截图副本上画 #N 编号，大幅提升点击准确率
     intent_planning: bool = True    # 执行前先用 AI 理解用户口语并拆解步骤

@@ -126,11 +126,11 @@ class OpenAIChat(Provider):
         body = {"model": self.model, "messages": msgs, "stream": True}
         optional = []
         if self.s.provider == "openai":
-            body["max_completion_tokens"] = 2000
+            body["max_completion_tokens"] = 900
             body["reasoning_effort"] = "low"
             optional = ["reasoning_effort", "max_completion_tokens"]
         else:
-            body["max_tokens"] = 1200
+            body["max_tokens"] = 600
             body["temperature"] = self.s.temperature
             optional = ["temperature", "max_tokens"]
         headers = {"content-type": "application/json"}
