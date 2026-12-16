@@ -13,7 +13,7 @@ from .. import win32
 from ..config import MODES, Settings, data_dir
 
 MODE_LABELS = [("dry-run", "演练"), ("background", "后台"), ("drive", "驾驶"), ("guide", "引导")]
-ICONS = {"run": "◌", "ok": "✓", "failed": "✕", "denied": "⊘", "say": "💬", "user": "🎙", "info": "·"}
+ICONS = {"run": "◌", "ok": "✓", "failed": "✕", "denied": "⊘", "say": "💬", "user": "🎙", "queue": "⏳", "info": "·"}
 
 
 class Panel(QWidget):
@@ -29,7 +29,9 @@ class Panel(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.s = settings
         self.prev_hwnd = 0
-        self.setFixedWidth(420)
+        self._drag_pos: QPoint | None = None
+        self._moved_by_user = False
+        self.setFixedWidth(460)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 14)
@@ -138,7 +140,7 @@ class Panel(QWidget):
         for i, b in enumerate(self.sug_btns):
             if i < len(self.current_suggestions):
                 txt = self.current_suggestions[i]
-                b.setText(f"{i + 1}. {txt[:14]}{'…' if len(txt) > 14 else ''}")
+                b.setText(f"{i + 1}.{txt[:9]}{'…' if len(txt) > 9 else ''}")
                 b.setToolTip(f"{txt}\n点击立即执行（或语音说“选第{i + 1}个”）")
                 b.show()
             else:
@@ -184,18 +186,37 @@ class Panel(QWidget):
             return
         self.popup(near_tray)
 
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._drag_pos = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            e.accept()
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag_pos is not None and (e.buttons() & Qt.LeftButton):
+            self.move(e.globalPosition().toPoint() - self._drag_pos)
+            self._moved_by_user = True
+            e.accept()
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._drag_pos = None
+        super().mouseReleaseEvent(e)
+
     def popup(self, near_tray: bool = True):
         fg = win32.foreground_window()
         if fg and fg != int(self.winId()):
             self.prev_hwnd = fg
         self.adjustSize()
-        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-        g = scr.availableGeometry()
-        if near_tray:
-            x, y = g.right() - self.width() - 8, g.bottom() - self.height() - 8
-        else:
-            x, y = g.center().x() - self.width() // 2, g.top() + int(g.height() * 0.18)
-        self.move(x, y)
+        if not self._moved_by_user:
+            scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+            g = scr.availableGeometry()
+            if near_tray:
+                x, y = g.right() - self.width() - 8, g.bottom() - self.height() - 8
+            else:
+                x, y = g.center().x() - self.width() // 2, g.top() + int(g.height() * 0.18)
+            self.move(x, y)
         self.show()
         self.raise_()
         self.activateWindow()
@@ -235,7 +256,7 @@ class Panel(QWidget):
     def add_line(self, text: str, status: str = "info") -> QListWidgetItem:
         it = QListWidgetItem(f"{ICONS.get(status, '·')}  {text}")
         color = {"ok": "#86efac", "failed": "#fca5a5", "denied": "#fcd34d", "say": "#a5f3fc",
-                 "user": "#c4b5fd", "run": "#e4e4e7"}.get(status, "#a1a1aa")
+                 "user": "#c4b5fd", "queue": "#93c5fd", "run": "#e4e4e7"}.get(status, "#a1a1aa")
         it.setForeground(QColor(color))
         self.steps.addItem(it)
         self.scroll_bottom()

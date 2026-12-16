@@ -58,7 +58,9 @@ class Agent:
         self._thread: threading.Thread | None = None
         self.provider = None
         self._web_state = ""
-        # 未完成指令队列：前一条没 done 之前，用户再说话一律追加补充，绝不清除未处理内容
+        # 未完成指令与排队执行队列：前一条执行中收到新指令 -> 排队快速顺序执行；明确纠偏才打断
+        self._queue: list[tuple[str, tuple[int, int] | None]] = []
+        self._queue_lock = threading.Lock()
         self._pending_utterances: list[str] = []
         self._recent_steps: list[str] = []
         self._last_done_t: float = 0.0
@@ -81,19 +83,34 @@ class Agent:
         self._prefetch = self._pool.submit(self.observe)
         self._pool.submit(lambda: self._provider().warmup())
 
-    def submit(self, text: str, pointer: tuple[int, int] | None = None, *, interrupt: bool = False) -> bool:
+    @staticmethod
+    def _is_override(text: str) -> bool:
+        """只有用户明确要求“打断/重来/改成/换成”时才强行中断当前任务，否则排队顺序执行。"""
+        import re
+        return bool(re.match(r"^(?:先停|停一下|别做|不要做|不对|错了|重来|重新|改成|换成|改为|instead|cancel that|scratch that)", text.strip(), re.I))
+
+    def submit(self, text: str, pointer: tuple[int, int] | None = None, *, interrupt: bool = False, force_interrupt: bool = False) -> bool:
         text = (text or "").strip()
         if not text:
             return False
-        was_busy = self.busy
-        if was_busy:
+        if self.busy:
             if not interrupt:
                 return False
-            # 打断是为了追加补充，不清空未完成的指令队列
-            self.cancel("收到补充，合并重新规划", clear_pending=False)
-            if self._thread and self._thread.is_alive():
-                self._thread.join(timeout=0.6)
-        # 如果上一条还没真正完成（仍在 _pending_utterances 中），一律保留并追加补充！
+            if force_interrupt or self._is_override(text):
+                # 明确纠偏/重来：打断当前任务并清空队列，立刻执行新意图
+                self.cancel("收到纠偏指令，切换执行", clear_pending=True)
+                if self._thread and self._thread.is_alive():
+                    self._thread.join(timeout=0.6)
+            else:
+                # 新的有意义可执行指令：放入 FIFO 队列，当前任务一完成立刻 0 延迟接续执行
+                with self._queue_lock:
+                    self._queue.append((text, pointer))
+                    pos = len(self._queue)
+                self.emit("queued", {"text": text, "pos": pos})
+                return True
+        return self._start_now(text, pointer)
+
+    def _start_now(self, text: str, pointer: tuple[int, int] | None) -> bool:
         if self._pending_utterances:
             self._pending_utterances = (self._pending_utterances + [text])[-6:]
             continued = True
@@ -105,7 +122,6 @@ class Agent:
         gen = self._gen
         utterances = list(self._pending_utterances)
         prior_steps = list(self._recent_steps)
-        # 每次任务使用独立的 stop Event，彻底杜绝旧线程被新任务 clear() 误唤醒
         self.stop = threading.Event()
         self.executor.stop = self.stop
         self.busy = True
@@ -118,6 +134,8 @@ class Agent:
 
     def cancel(self, reason: str = "已停止", *, clear_pending: bool = True) -> None:
         if clear_pending:
+            with self._queue_lock:
+                self._queue.clear()
             self._pending_utterances.clear()
             self._recent_steps.clear()
         if not self.busy:
@@ -210,12 +228,23 @@ class Agent:
         finally:
             self.executor.release_everything()
             if gen == self._gen:
-                self.busy = False
                 self._log("history.jsonl", record)
-                self.emit("idle", {"ok": record["ok"], "summary": record["summary"]})
-                self._emit_next_suggestions(text, record.get("summary", ""),
-                                            [s.get("raw", "") for s in record.get("steps") or [] if s.get("status") == "ok"],
-                                            record.get("next_items") or [])
+                next_job = None
+                if not stop.is_set():
+                    with self._queue_lock:
+                        if self._queue:
+                            next_job = self._queue.pop(0)
+                if next_job is not None:
+                    # 上一条完成，立刻无缝执行队列中的下一条指令（0 延迟快速接续）
+                    self._pending_utterances.clear()
+                    self._recent_steps.clear()
+                    self._start_now(next_job[0], next_job[1])
+                else:
+                    self.busy = False
+                    self.emit("idle", {"ok": record["ok"], "summary": record["summary"]})
+                    self._emit_next_suggestions(text, record.get("summary", ""),
+                                                [s.get("raw", "") for s in record.get("steps") or [] if s.get("status") == "ok"],
+                                                record.get("next_items") or [])
 
     def _try_instant(self, text: str, pointer, record) -> bool:
         intent = instant.match(text, last_scroll=self.last_scroll, now=time.monotonic())

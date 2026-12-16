@@ -88,8 +88,8 @@ def is_filler_speech(text: str) -> bool:
     t = (text or "").strip()
     if not t:
         return True
-    # 去掉纯标点和空白后为空
-    stripped = re.sub(r"[\s，。！？、,.!?;；:：~～…\"'“”‘’]+", "", t)
+    # 去掉所有中英文标点、破折号、横杠、符号和空白后为空（如“—”“--”“…”）
+    stripped = re.sub(r"[\s，。！？、,.!?;；:：~～…—–\-－_\"'“”‘’()（）\[\]【】]+", "", t)
     if not stripped:
         return True
     return bool(_FILLER_WORDS.match(t))

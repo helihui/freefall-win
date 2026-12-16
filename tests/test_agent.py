@@ -166,19 +166,34 @@ def test_stop(monkeypatch):
 
 def test_interrupt_and_multi_utterance_merge(monkeypatch):
     s = Settings(provider="openai", coord_space="pixels", mode="drive")
-    ag, events, _ = _setup(monkeypatch, s, [["wait 5000", "click 1 1"], ['done "已融合执行"']])
+    # 1. 有意义可执行指令自动排队顺序快速执行（不打断前一条）
+    ag, events, _ = _setup(monkeypatch, s, [["wait 250", 'done "第一条完成"'], ['done "第二条完成"']])
     assert ag.submit("帮我打开记事本准备写东西", interrupt=True)
     for _ in range(100):
         if ag.provider.contexts:
             break
-        time.sleep(0.02)
-    # 执行中途打断并补充第二句话
-    assert ag.submit("写一首关于春天的诗", interrupt=True)
+        time.sleep(0.01)
+    assert ag.submit("读取当前 AI 回复内容", interrupt=True)
     for _ in range(300):
         if not ag.busy:
             break
         time.sleep(0.01)
     assert not ag.busy
-    ctx = ag.provider.contexts[-1]
-    assert "帮我打开记事本准备写东西" in ctx and "写一首关于春天的诗" in ctx
-    assert "User spoke multiple consecutive utterances" in ctx
+    assert any(k == "queued" and d["text"] == "读取当前 AI 回复内容" for k, d in events)
+    done_texts = [d["text"] for k, d in events if k == "done"]
+    assert done_texts == ["第一条完成", "第二条完成"]
+
+    # 2. 明确纠偏词（如“先停一下，改成…”）则立刻打断并融合执行
+    ag2, events2, _ = _setup(monkeypatch, s, [["wait 5000", "click 1 1"], ['done "已改向执行"']])
+    assert ag2.submit("打开计算器算账", interrupt=True)
+    for _ in range(100):
+        if ag2.provider.contexts:
+            break
+        time.sleep(0.01)
+    assert ag2.submit("先停一下，改成写一首春天的诗", interrupt=True)
+    for _ in range(300):
+        if not ag2.busy:
+            break
+        time.sleep(0.01)
+    assert not ag2.busy
+    assert any(k == "done" and d["text"] == "已改向执行" for k, d in events2)

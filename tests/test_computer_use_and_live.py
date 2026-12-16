@@ -153,7 +153,7 @@ def test_voice_near_field_and_denoise():
     assert live.is_stop_command("停") and live.is_stop_command("别动！") and live.is_stop_command("stop")
     assert not live.is_stop_command("打开记事本")
     # 语气词过滤：不打断、不当作指令
-    for w in ("嗯", "啊", "哦哦", "呃...", "嗯哼", "哎呀！", "哈哈", "um", "hmm", "okay"):
+    for w in ("嗯", "啊", "哦哦", "呃...", "嗯哼", "哎呀！", "哈哈", "—", "--", "um", "hmm", "okay"):
         assert live.is_filler_speech(w), w
     for w in ("停", "打开记事本", "点左边那个", "发送"):
         assert not live.is_filler_speech(w), w

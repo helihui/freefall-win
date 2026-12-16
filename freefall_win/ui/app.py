@@ -259,6 +259,9 @@ class FreefallApp:
         ov, panel = self.overlay, self.panel
         if kind == "task":
             panel.start_task(d["text"], continued=d.get("continued", False), added=d.get("added", ""))
+        elif kind == "queued":
+            panel.add_line(f"已排队 (#{d.get('pos', 1)})：{d['text']}", "queue")
+            ov.set_state("working", f"已排队：{d['text'][:16]}")
         elif kind == "state":
             ov.set_state(d["state"], d.get("text"))
         elif kind == "target":
