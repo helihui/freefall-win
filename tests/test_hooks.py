@@ -1,4 +1,4 @@
-from freefall_win.hooks import Hooks
+from freefall_win.hooks import Hooks, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN
 
 CTRL, LWIN, SHIFT, SPACE, ESC, A = 0xA2, 0x5B, 0xA0, 0x20, 0x1B, 0x41
 
@@ -45,3 +45,21 @@ def test_bar_hotkey_and_kill_and_input():
     assert ev[-2:] == ["esc", "kill"]
     h._key(A, True)
     assert ev[-1] == "input"
+
+
+def test_mouse_move_and_single_click_do_not_interrupt_only_double_left_click():
+    h, ev = make()
+    for _ in range(10):
+        h._mouse_event(WM_MOUSEMOVE, now=1.0)
+    h._mouse_event(WM_RBUTTONDOWN, now=1.1)
+    h._mouse_event(WM_MOUSEWHEEL, now=1.2)
+    h._mouse_event(WM_LBUTTONDOWN, now=2.0)
+    assert ev == []
+
+    # 超过连击窗口的第二次左键不中断
+    h._mouse_event(WM_LBUTTONDOWN, now=3.0)
+    assert ev == []
+
+    # 0.55s 内连续点击左键触发中断
+    h._mouse_event(WM_LBUTTONDOWN, now=3.25)
+    assert ev == ["input"]

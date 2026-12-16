@@ -74,6 +74,7 @@ class Hooks:
         self.ptt_active = False
         self.swallowed: set[int] = set()
         self.last_esc = 0.0
+        self.last_lclick = 0.0
         self.last_pt: tuple[int, int] | None = None
         self.move_acc = 0.0
         self._thread: threading.Thread | None = None
@@ -145,25 +146,23 @@ class Hooks:
                 self.on_ptt_up()
         return swallow
 
+    def _mouse_event(self, wp: int, now: float | None = None) -> None:
+        """只有非注入的鼠标左键连续点击（0.55s 内两次）才触发接管中断；移动/单击不中断。"""
+        if wp == WM_LBUTTONDOWN:
+            t = time.monotonic() if now is None else now
+            if self.last_lclick and (t - self.last_lclick) <= 0.55:
+                self.last_lclick = 0.0
+                self.on_user_input()
+            else:
+                self.last_lclick = t
+
     def _mouse(self, n, wp, lp):
         if n == 0:
             m = ctypes.cast(lp, ctypes.POINTER(MSLL)).contents
             injected = bool(m.flags & 0x1) or m.dwExtraInfo == TAG
             try:
                 if not injected:
-                    if wp in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL):
-                        self.on_user_input()
-                    elif wp == WM_MOUSEMOVE:
-                        p = (m.pt.x, m.pt.y)
-                        if self.last_pt is not None:
-                            self.move_acc += abs(p[0] - self.last_pt[0]) + abs(p[1] - self.last_pt[1])
-                            if self.move_acc > 40:
-                                self.move_acc = 0
-                                self.on_user_input()
-                        self.last_pt = p
-                else:
-                    self.last_pt = (m.pt.x, m.pt.y)
-                    self.move_acc = 0
+                    self._mouse_event(wp)
             except Exception:
                 pass
         return user32.CallNextHookEx(None, n, wp, lp)

@@ -149,7 +149,7 @@ class Agent:
         if (self.busy and self.s.user_takeover and self.s.mode in ("drive", "dry-run")
                 and time.monotonic() - self.started_at > 0.6
                 and time.monotonic() - self.executor.last_injected > 0.25):
-            self.cancel("你动了鼠标或键盘，已交还控制")
+            self.cancel("你连续点击了鼠标左键或按了键盘，已交还控制")
 
     # ------------------------------------------------------------ 观察
     def observe(self) -> Observation:
