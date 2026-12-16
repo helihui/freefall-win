@@ -92,9 +92,16 @@ class SettingsDialog(QDialog):
         self.stt = QComboBox()
         for k, lbl in STT_CHOICES.items():
             self.stt.addItem(lbl, k)
-        self.stt_model = QLineEdit(placeholderText="留空用默认")
-        self.stt_base = QLineEdit(placeholderText="自定义转写接口，如 https://host/v1")
-        self.stt_key = QLineEdit(echoMode=QLineEdit.Password, placeholderText="Groq / 自定义转写的 Key（可选）")
+        self.stt_model = QLineEdit(placeholderText="如 mimo-v2.5-asr（留空用默认）")
+        self.stt_base = QLineEdit(placeholderText="如 https://api.xiaomimimo.com/v1")
+        self.stt_key = QLineEdit(echoMode=QLineEdit.Password, placeholderText="填入 MiMo / Groq / 自定义转写 Key")
+        self.mimo_key_hint = QLabel(
+            '获取小米 MiMo 密钥：<a href="https://mimo.mi.com/platform/console/api-keys" '
+            'style="color:#38bdf8;">https://mimo.mi.com/platform/console/api-keys</a>',
+            objectName="Muted",
+        )
+        self.mimo_key_hint.setOpenExternalLinks(True)
+        self.mimo_key_hint.setTextInteractionFlags(Qt.TextBrowserInteraction)
         self.lang = QComboBox(editable=True)
         for k in ["zh", "en", "ja", "ko", ""]:
             self.lang.addItem(k or "自动", k)
@@ -142,6 +149,7 @@ class SettingsDialog(QDialog):
         f2.addRow("识别模型", self.stt_model)
         f2.addRow("识别地址", self.stt_base)
         f2.addRow("识别 Key", self.stt_key)
+        f2.addRow("", self.mimo_key_hint)
         f2.addRow("语言", self.lang)
         self.stt_test_btn = QPushButton("测试语音识别")
         self.dl_sherpa_btn = QPushButton("下载离线 SenseVoice")

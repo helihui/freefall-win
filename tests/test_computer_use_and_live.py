@@ -253,3 +253,12 @@ def test_memory_fast_replay_and_new_instant(tmp_path, monkeypatch):
     assert instant.match("关闭这个窗口").keys == ("alt", "f4")
     assert instant.match("清空输入框").keys == ("ctrl", "a", "backspace")
     assert instant.match("新建对话").keys == ("ctrl", "shift", "o")
+
+
+def test_default_stt_is_xiaomi_mimo():
+    from freefall_win.config import Settings
+    s = Settings()
+    assert s.stt == "custom"
+    assert s.stt_model == "mimo-v2.5-asr"
+    assert s.stt_base_url == "https://api.xiaomimimo.com/v1"
+    assert s.language == "zh"

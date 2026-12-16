@@ -107,9 +107,9 @@ class Settings:
     user_takeover: bool = True      # 驾驶/演练模式下，你一动鼠标键盘就停
     live_backend: str = "vad"       # vad | gemini-live | openai-realtime
     live_model: str = ""            # 留空用默认（gemini-4-live / gpt-realtime-2.1）
-    stt: str = "auto"
-    stt_model: str = ""
-    stt_base_url: str = ""
+    stt: str = "custom"
+    stt_model: str = "mimo-v2.5-asr"
+    stt_base_url: str = "https://api.xiaomimimo.com/v1"
     mic_device: str = ""            # 留空=自动选择真实物理麦克风（自动排除虚拟回环）
     mic_sensitivity: str = "near"   # very_near(超近场) | near(近场推荐) | normal(标准)
     block_system_audio: bool = True # 电脑播放音频时自动屏蔽外放串音
