@@ -22,6 +22,7 @@ import numpy as np
 from . import capture, uia, win32
 from .agent import Agent
 from .config import Settings, get_key
+from .intent_fast import merge_utterances
 from .voice import (MIC_THRESHOLDS, RATE, Speaker, STTError, SystemAudioMeter,
                     analyze_voice_frame, denoise_pcm, open_mic_stream, transcribe)
 
@@ -307,11 +308,61 @@ class VADLiveSession:
         hit_streak = 0
         silence_chunks = 0
 
+        # 输入法式 2.0 秒整句合并缓冲区（本地规则极速合并，0 LLM 延迟）
+        buf_lock = threading.Lock()
+        pending_parts: list[str] = []
+        last_speech_end = 0.0
+        inflight_stt = 0
+        MERGE_WINDOW_S = 2.0
+
+        def _flush_if_ready():
+            nonlocal pending_parts
+            with buf_lock:
+                if not pending_parts or speaking or inflight_stt > 0:
+                    return
+                if time.monotonic() - last_speech_end < MERGE_WINDOW_S:
+                    return
+                merged = merge_utterances(pending_parts)
+                pending_parts = []
+            if merged:
+                self.on_transcript(merged)
+
+        def _stt_worker(pcm_raw: bytes, ended_at: float):
+            nonlocal inflight_stt, last_speech_end
+            try:
+                clean = denoise_pcm(pcm_raw, rate=RATE)
+                text = transcribe(clean, self.s, denoise=False)
+                if not text or is_filler_speech(text):
+                    with buf_lock:
+                        if not pending_parts and not self.agent.busy and not speaking:
+                            self.agent.emit("state", {"state": "listening", "text": "近场聆听中…"})
+                    return
+                if is_stop_command(text):
+                    with buf_lock:
+                        pending_parts.clear()
+                    self.agent.cancel("已按语音停止")
+                    self.agent.emit("state", {"state": "paused", "text": "已停止，继续聆听…"})
+                    return
+                with buf_lock:
+                    pending_parts.append(text)
+                    last_speech_end = max(last_speech_end, ended_at)
+                    preview = merge_utterances(pending_parts)
+                # 像输入法上屏前预览一样实时展示已组合的内容
+                self.agent.emit("state", {"state": "listening", "text": f"🎙 {preview}…"})
+            except STTError as e:
+                self.agent.emit("error", {"text": str(e)})
+            except Exception as e:  # noqa: BLE001
+                self.agent.emit("error", {"text": f"识别出错：{e}"})
+            finally:
+                with buf_lock:
+                    inflight_stt -= 1
+
         try:
             while not self._stop.is_set():
                 try:
-                    chunk = q.get(timeout=0.1)
+                    chunk = q.get(timeout=0.08)
                 except queue.Empty:
+                    _flush_if_ready()
                     continue
 
                 if aec is not None:
@@ -322,7 +373,6 @@ class VADLiveSession:
                 v_rms, v_ratio, _spec = analyze_voice_frame(chunk, RATE)
                 self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 14)
 
-                # 动态近场门槛：开启 AEC 后外放回声已被物理抵消，只需温和抬高门槛即可
                 thr = max(base_thr, noise_floor * 2.5)
                 if self.s.block_system_audio and sys_peak > 0.025:
                     factor = (1.35, 0.07) if aec is not None else (1.8, 0.14)
@@ -334,54 +384,48 @@ class VADLiveSession:
 
                 if not speaking:
                     pre_buf.append(chunk)
-                    if len(pre_buf) > 8:  # 保留 400ms 开头，打断也不吃第一个字
+                    if len(pre_buf) > 8:  # 保留 400ms 开头
                         pre_buf.pop(0)
                     if is_near_voice:
                         hit_streak += 1
-                        if hit_streak >= 2:  # 连续 100ms 近场人声即开始收音；任务执行中先不强停，等识别确认非语气词再打断
+                        if hit_streak >= 2:  # 连续 100ms 近场人声立即接续收音
                             if self.speaker and self.speaker.speaking:
                                 self.speaker.stop()
                             speaking = True
                             speech_buf = list(pre_buf)
                             silence_chunks = 0
                             hit_streak = 0
+                            with buf_lock:
+                                preview = merge_utterances(pending_parts) if pending_parts else ""
                             if not self.agent.busy:
                                 self.agent.prefetch()
-                                self.agent.emit("state", {"state": "listening", "text": "正在听你说话…"})
+                                self.agent.emit("state", {
+                                    "state": "listening",
+                                    "text": f"🎙 {preview}（继续听…）" if preview else "正在听你说话…",
+                                })
                     else:
                         hit_streak = 0
                         if sys_peak <= 0.025 and not tts_busy:
                             noise_floor = 0.96 * noise_floor + 0.04 * v_rms
+                        _flush_if_ready()
                 else:
                     speech_buf.append(chunk)
                     if v_rms > thr * 0.55 and v_ratio >= 0.28:
                         silence_chunks = 0
                     else:
                         silence_chunks += 1
-                    # 停顿 550ms（11 帧）快速断句，大幅降低等待延迟
+                    # 停顿 550ms 送后台非阻塞转写，随后继续等 2.0s 看用户是否接着说下一段
                     if silence_chunks >= 11 or len(speech_buf) >= 360:
                         pcm = b"".join(speech_buf)
                         speaking = False
                         speech_buf = []
                         silence_chunks = 0
-                        if len(pcm) >= RATE * 2 * 0.35:
-                            if not self.agent.busy:
-                                self.agent.emit("state", {"state": "thinking", "text": "识别中…"})
-                            try:
-                                clean = denoise_pcm(pcm, rate=RATE)
-                                text = transcribe(clean, self.s, denoise=False)
-                                if not text or is_filler_speech(text):
-                                    if not self.agent.busy:
-                                        self.agent.emit("state", {"state": "listening", "text": "近场聆听中…"})
-                                elif is_stop_command(text):
-                                    self.agent.cancel("已按语音停止")
-                                    self.agent.emit("state", {"state": "paused", "text": "已停止，继续聆听…"})
-                                else:
-                                    self.on_transcript(text)
-                            except STTError as e:
-                                self.agent.emit("error", {"text": str(e)})
-                            except Exception as e:  # noqa: BLE001
-                                self.agent.emit("error", {"text": f"识别出错：{e}"})
+                        ended_at = time.monotonic()
+                        if len(pcm) >= RATE * 2 * 0.30:
+                            with buf_lock:
+                                inflight_stt += 1
+                                last_speech_end = ended_at
+                            threading.Thread(target=_stt_worker, args=(pcm, ended_at), daemon=True).start()
         finally:
             if aec is not None:
                 aec.stop()

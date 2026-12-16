@@ -51,6 +51,8 @@ def step3():
     ff._dlg.grab().save(os.path.join(out, "settings.png"))
     ff._on_event("done", {"text": "完成"})
     ff._on_event("idle", {"ok": True, "summary": "完成"})
+    ff._on_event("suggestions", {"items": ["立即发送给 AI", "润色刚才的提示词", "清空输入框重来"]})
+    ff.panel.grab().save(os.path.join(out, "panel_sug.png"))
     print("smoke ok")
     ff.quit()
 

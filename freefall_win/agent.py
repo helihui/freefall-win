@@ -17,7 +17,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import capture, instant, memory, uia, win32
+from . import capture, instant, intent_fast, memory, uia, win32
 from .commands import ACTING, INK, Command, ParseError, describe, parse
 from .config import Settings, data_dir
 from .executor import Executor, installed_apps
@@ -213,6 +213,9 @@ class Agent:
                 self.busy = False
                 self._log("history.jsonl", record)
                 self.emit("idle", {"ok": record["ok"], "summary": record["summary"]})
+                self._emit_next_suggestions(text, record.get("summary", ""),
+                                            [s.get("raw", "") for s in record.get("steps") or [] if s.get("status") == "ok"],
+                                            record.get("next_items") or [])
 
     def _try_instant(self, text: str, pointer, record) -> bool:
         intent = instant.match(text, last_scroll=self.last_scroll, now=time.monotonic())
@@ -358,6 +361,9 @@ class Agent:
                     continue
                 if cmd.verb == "note":
                     notes.append(cmd.args["text"])
+                    continue
+                if cmd.verb == "next":
+                    record["next_items"] = cmd.args.get("items") or []
                     continue
                 t_ex = time.perf_counter()
                 res = self._execute(cmd, ob, space, gate, confirmed, feedback, record)
@@ -655,6 +661,18 @@ class Agent:
                 self._web_state = self._fmt_web(br.snapshot())
             return res
         return f"error: unsupported {v}"
+
+    def _emit_next_suggestions(self, task: str, summary: str, confirmed: list[str], model_next: list[str]) -> None:
+        try:
+            app, title = win32.active_app()
+            items = intent_fast.suggest_next(
+                task=task, summary=summary, app=app, title=title,
+                web_url=self._web_state.splitlines()[1][5:] if "URL: " in self._web_state else "",
+                confirmed=confirmed, model_next=model_next,
+            )
+            self.emit("suggestions", {"items": items})
+        except Exception:
+            pass
 
     def _understand_intent(self, task: str, provider: Provider) -> str:
         """前置纯文本意图理解：清理口语标点、识别目标应用/精确输入文本/是否提交、拆解为清晰步骤。"""

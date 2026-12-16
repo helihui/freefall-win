@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from .. import APP_NAME, executor, uia, win32
+from .. import APP_NAME, executor, intent_fast, uia, win32
 from ..agent import Agent
 from ..config import MODES, Settings
 from ..hooks import Hooks
@@ -216,6 +216,10 @@ class FreefallApp:
         if not text:
             self.overlay.set_state("paused", "没听清，再说一次？", hold=1.5)
             return
+        # 支持语音直接选择面板上给出的 3 个下一步选项（如“选第一个 / 第二个”）
+        idx = intent_fast.parse_choice_index(text)
+        if idx is not None and 0 <= idx < len(self.panel.current_suggestions):
+            text = self.panel.current_suggestions[idx]
         self.submit(text, self.ptt_pointer)
 
     def submit(self, text: str, pointer=None):
@@ -293,6 +297,12 @@ class FreefallApp:
             elif ov.m.hide_at == 0:
                 ov.set_state(ov.m.state, None, hold=3)
             self.idle_clear.start()
+        elif kind == "suggestions":
+            items = d.get("items") or []
+            panel.set_suggestions(items)
+            if items and self.live_session and self.live_session.active:
+                hint = " ｜ ".join(f"{i+1}.{x[:10]}" for i, x in enumerate(items[:3]))
+                ov.set_state("done", f"下一步：{hint}", hold=5.0)
 
 
 def main() -> int:

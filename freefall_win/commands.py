@@ -228,6 +228,9 @@ def parse(line: str) -> Command | None:
         a["x"], a["y"], a["w"], a["h"] = _nums(rest, 4)
     elif verb in ("say", "note", "done"):
         a["text"] = _text(rest) if rest else ""
+    elif verb == "next":
+        raw_items = _text(rest) if rest else ""
+        a["items"] = [x.strip() for x in re.split(r"[|｜/]", raw_items) if x.strip()][:3]
     elif verb == "locate":
         if not rest:
             raise ParseError('locate 需要目标描述，如 locate "设置图标"')

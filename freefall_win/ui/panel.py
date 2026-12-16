@@ -74,6 +74,26 @@ class Panel(QWidget):
         self.hint.setWordWrap(True)
         lay.addWidget(self.hint)
 
+        # 下一步意图建议胶囊（最多 3 个，点击立刻执行；也可直接打字或语音选择）
+        self.sug_box = QWidget()
+        self.sug_lay = QHBoxLayout(self.sug_box)
+        self.sug_lay.setContentsMargins(0, 0, 0, 0)
+        self.sug_lay.setSpacing(6)
+        self.sug_btns: list[QPushButton] = []
+        for idx in range(3):
+            b = QPushButton("", toolTip="点击立即执行此下一步（或直接说出“选第1个/第2个/第3个”）")
+            b.setStyleSheet(
+                "QPushButton { background: rgba(34,211,238,24); border: 1px solid rgba(34,211,238,95);"
+                " border-radius: 11px; padding: 4px 8px; font-size: 11.5px; color: #cffafe; }"
+                "QPushButton:hover { background: rgba(34,211,238,52); }"
+            )
+            b.clicked.connect(lambda _=False, i=idx: self._pick_suggestion(i))
+            b.hide()
+            self.sug_lay.addWidget(b)
+            self.sug_btns.append(b)
+        self.sug_box.hide()
+        lay.addWidget(self.sug_box)
+
         seg = QFrame(objectName="SegBox")
         sl = QHBoxLayout(seg)
         sl.setContentsMargins(3, 3, 3, 3)
@@ -105,8 +125,29 @@ class Panel(QWidget):
         lay.addWidget(self.timing)
 
         QShortcut(QKeySequence("Escape"), self, activated=self.hide)
+        self.current_suggestions: list[str] = []
         self.apply_settings(settings)
         self.show_history()
+
+    def set_suggestions(self, items: list[str]):
+        self.current_suggestions = [x.strip() for x in (items or ()) if x.strip()][:3]
+        for i, b in enumerate(self.sug_btns):
+            if i < len(self.current_suggestions):
+                txt = self.current_suggestions[i]
+                b.setText(f"{i + 1}. {txt[:14]}{'…' if len(txt) > 14 else ''}")
+                b.setToolTip(f"{txt}\n点击立即执行（或语音说“选第{i + 1}个”）")
+                b.show()
+            else:
+                b.hide()
+        self.sug_box.setVisible(bool(self.current_suggestions))
+
+    def _pick_suggestion(self, idx: int):
+        if 0 <= idx < len(self.current_suggestions):
+            txt = self.current_suggestions[idx]
+            self.hide()
+            if self.prev_hwnd:
+                win32.bring_to_front(self.prev_hwnd)
+            QTimer.singleShot(80, lambda: self.submitted.emit(txt))
 
     # ------------------------------------------------------------
     def set_live_state(self, on: bool):

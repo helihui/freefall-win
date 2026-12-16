@@ -220,3 +220,22 @@ def test_grounder_and_adaptive_aec(monkeypatch):
     in_rms = float(np.sqrt(np.mean((np.frombuffer(echo_pcm, np.int16).astype(np.float32)) ** 2)))
     out_rms = float(np.sqrt(np.mean((np.frombuffer(out_pcm, np.int16).astype(np.float32)) ** 2)))
     assert out_rms < in_rms * 0.35, f"AEC did not attenuate echo enough: {out_rms} vs {in_rms}"
+
+
+def test_fast_utterance_merge_and_next_suggestions():
+    from freefall_win import intent_fast
+    # 1. 本地轻量多段合并（<1ms，无需 LLM）
+    assert intent_fast.merge_utterances(["打开记事本。", "然后写一首诗"]) == "打开记事本然后写一首诗"
+    assert intent_fast.merge_utterances(["打开本地的 Codex，", "输入提示词生成一只猫"]) == "打开本地的 Codex，输入提示词生成一只猫"
+    assert intent_fast.merge_utterances(["hello", "world"]) == "hello world"
+    assert intent_fast.merge_utterances(["打开记事", "记事本写字"]) == "打开记事本写字"
+    # 2. 语音直选编号
+    assert intent_fast.parse_choice_index("选第一个") == 0
+    assert intent_fast.parse_choice_index("第二个选项") == 1
+    assert intent_fast.parse_choice_index("3") == 2
+    assert intent_fast.parse_choice_index("打开记事本") is None
+    # 3. `next` 命令与 3 个下一步建议推理
+    c = parse('next "立即发送|润色提示词|清空重来"')
+    assert c.verb == "next" and c.args["items"] == ["立即发送", "润色提示词", "清空重来"]
+    sugs = intent_fast.suggest_next(task="输入提示词", app="ChatGPT.exe", confirmed=['type #6 "生成猫"'])
+    assert len(sugs) == 3 and "发送" in sugs[0]

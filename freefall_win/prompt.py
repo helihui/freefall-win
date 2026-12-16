@@ -26,6 +26,7 @@ wait MS                   (max 10000)
 inspect X Y W H           (zoom into a region; you get it next turn)
 say "short reply"         (spoken to the user; use the user's language, keep it brief)
 note "text"               (remember something for later turns)
+next "opt1|opt2|opt3"     (optional before done: 3 short likely next-step suggestions for the user in their language)
 done "summary"            (the whole task is complete; summary in the user's language)
 
 How to work:
