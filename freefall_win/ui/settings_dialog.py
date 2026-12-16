@@ -107,6 +107,14 @@ class SettingsDialog(QDialog):
         f2.addRow("识别地址", self.stt_base)
         f2.addRow("识别 Key", self.stt_key)
         f2.addRow("语言", self.lang)
+        self.stt_test_btn = QPushButton("测试语音识别")
+        self.stt_test_out = QLabel(objectName="Muted")
+        self.stt_test_out.setMinimumWidth(10)
+        self.stt_test_btn.clicked.connect(self._test_stt)
+        srow = QHBoxLayout()
+        srow.addWidget(self.stt_test_btn)
+        srow.addWidget(self.stt_test_out, 1)
+        f2.addRow("", srow)
         f2.addRow("", self.tts)
         f2.addRow("播报音色", self.voice)
         f2.addRow("按住说话", self.ptt)
@@ -316,6 +324,57 @@ class SettingsDialog(QDialog):
         self.test_out.setToolTip(msg)  # 悬停看完整错误
         self.test_out.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.test_btn.setEnabled(True)
+
+    def _test_stt(self):
+        s = self._collect()
+        try:
+            self._store_keys(s)
+        except OSError as e:
+            self._stt_test_done(f"✕ 无法保存 Key：{e}")
+            return
+        self.stt_test_out.setText("正在生成测试语音并识别…")
+        self.stt_test_btn.setEnabled(False)
+
+        def run():
+            import os, tempfile, time, wave
+            from ..voice import transcribe
+            t0 = time.perf_counter()
+            tmp = os.path.join(tempfile.gettempdir(), "freefall_stt_test.wav")
+            try:
+                import pythoncom, win32com.client
+                pythoncom.CoInitialize()
+                st = win32com.client.Dispatch("SAPI.SpFileStream")
+                fmt = win32com.client.Dispatch("SAPI.SpAudioFormat")
+                fmt.Type = 18  # 16kHz 16bit mono
+                st.Format = fmt
+                st.Open(tmp, 3, False)
+                sp = win32com.client.Dispatch("SAPI.SpVoice")
+                sp.AudioOutputStream = st
+                sp.Speak("打开记事本")
+                st.Close()
+                with wave.open(tmp, "rb") as w:
+                    pcm = w.readframes(w.getnframes())
+                out = transcribe(pcm, s)
+                msg = f"✓ 可用（{(time.perf_counter() - t0) * 1000:.0f}ms）：{out or '(空)'}"
+            except Exception as e:  # noqa: BLE001
+                msg = f"✕ {e}"
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            from PySide6.QtCore import QMetaObject, Q_ARG
+            QMetaObject.invokeMethod(self, "_stt_test_done", Qt.QueuedConnection, Q_ARG(str, msg))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    @Slot(str)
+    def _stt_test_done(self, msg: str):
+        short = msg if len(msg) <= 90 else msg[:88] + "…"
+        self.stt_test_out.setText(short)
+        self.stt_test_out.setToolTip(msg)
+        self.stt_test_out.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.stt_test_btn.setEnabled(True)
 
     def _save(self):
         s = self._collect()

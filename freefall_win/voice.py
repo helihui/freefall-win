@@ -107,28 +107,73 @@ def _pick_stt(s: Settings) -> str:
     return "local"
 
 
+def _transcribe_chat_audio(base: str, model: str, key: str, wav_bytes: bytes, language: str) -> str:
+    """走 OpenAI 兼容 /chat/completions + input_audio（小米 MiMo-V2.5-ASR、Qwen-Audio、GPT-4o-audio 等）。"""
+    import base64
+    from .providers import client_for
+    b64 = base64.b64encode(wav_bytes).decode("ascii")
+    is_mimo = "mimo" in model.lower() or "xiaomimimo" in base.lower()
+    audio_part = (
+        {"type": "input_audio", "input_audio": {"data": f"data:audio/wav;base64,{b64}"}}
+        if is_mimo else
+        {"type": "input_audio", "input_audio": {"data": b64, "format": "wav"}}
+    )
+    content: list[dict] = [audio_part]
+    if not is_mimo:
+        content.append({"type": "text", "text": "请逐字转写这段语音，只输出听到的文字，不要解释。"})
+    body: dict = {"model": model, "messages": [{"role": "user", "content": content}]}
+    if is_mimo:
+        body["asr_options"] = {"language": language or "auto"}
+    headers = {"authorization": f"Bearer {key}", "api-key": key, "content-type": "application/json"}
+    r = client_for(base).post(f"{base}/chat/completions", headers=headers, json=body, timeout=30)
+    if r.status_code >= 400:
+        raise STTError(f"语音识别失败 HTTP {r.status_code}: {r.text[:200]}")
+    data = r.json()
+    msg = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    if isinstance(msg, list):
+        msg = "".join(p.get("text", "") for p in msg if isinstance(p, dict))
+    return str(msg).strip()
+
+
 def transcribe(pcm: bytes, s: Settings) -> str:
     pcm = trim_silence(pcm)
     if len(pcm) < RATE * 2 * 0.25:  # 少于 0.25 秒
         return ""
     kind = _pick_stt(s)
     if kind in ("openai", "groq", "custom"):
+        from .providers import client_for
         base = {"openai": "https://api.openai.com/v1", "groq": "https://api.groq.com/openai/v1"}.get(kind, s.stt_base_url.rstrip("/"))
         model = s.stt_model or {"openai": "gpt-4o-mini-transcribe", "groq": "whisper-large-v3-turbo"}.get(kind, "whisper-1")
         key = {"openai": get_key("openai"), "groq": get_key("groq")}.get(kind) or (
             get_key("custom_stt") or get_key(s.provider) if kind == "custom" else "")
         if not key:
             raise STTError(f"语音识别需要 {kind} 的 API Key（设置 > 语音）")
-        data = {"model": model, "response_format": "json"}
-        if s.language:
-            data["language"] = s.language
-        if s.language == "zh":
-            data["prompt"] = "以下是普通话的句子，使用简体中文。"
-        r = httpx.post(f"{base}/audio/transcriptions", headers={"authorization": f"Bearer {key}"}, data=data,
-                       files={"file": ("audio.wav", pcm_to_wav(pcm), "audio/wav")}, timeout=30)
-        if r.status_code >= 400:
-            raise STTError(f"语音识别失败 HTTP {r.status_code}: {r.text[:160]}")
-        text = (r.json().get("text") or "").strip()
+        if not base:
+            raise STTError("自定义语音识别需要填写识别地址（设置 > 语音）")
+        wav_bytes = pcm_to_wav(pcm)
+        # 小米 MiMo / 多模态音频模型直接走 /chat/completions + input_audio
+        if kind == "custom" and any(k in (model + " " + base).lower() for k in ("mimo", "xiaomimimo", "qwen-audio", "omni", "audio-preview")):
+            text = _transcribe_chat_audio(base, model, key, wav_bytes, s.language)
+        else:
+            data = {"model": model, "response_format": "json"}
+            if s.language:
+                data["language"] = s.language
+            if s.language == "zh":
+                data["prompt"] = "以下是普通话的句子，使用简体中文。"
+            r = client_for(base).post(
+                f"{base}/audio/transcriptions",
+                headers={"authorization": f"Bearer {key}", "api-key": key},
+                data=data,
+                files={"file": ("audio.wav", wav_bytes, "audio/wav")},
+                timeout=30,
+            )
+            if r.status_code in (404, 405) and kind == "custom":
+                # 服务端没有 /audio/transcriptions，自动回退到 /chat/completions + input_audio
+                text = _transcribe_chat_audio(base, model, key, wav_bytes, s.language)
+            elif r.status_code >= 400:
+                raise STTError(f"语音识别失败 HTTP {r.status_code}: {r.text[:160]}")
+            else:
+                text = (r.json().get("text") or "").strip()
     elif kind == "gemini":
         import base64
         key = get_key("gemini")
