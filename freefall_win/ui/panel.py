@@ -7,7 +7,7 @@ import time
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
+                               QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import win32
 from ..config import MODES, Settings, data_dir
@@ -49,15 +49,19 @@ class Panel(QWidget):
         head = QHBoxLayout()
         self.title = QLabel("Freefall", objectName="Title")
         self.status = QLabel("", objectName="Muted")
+        self.status.setMinimumWidth(10)
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.live_btn = QPushButton("● Live", checkable=True, toolTip="开启/关闭实时语音+看屏模式（无需按住热键）")
+        self.live_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.live_btn.setStyleSheet(
-            "QPushButton { padding: 3px 9px; font-size: 12px; border-radius: 10px; }"
+            "QPushButton { padding: 3px 10px; font-size: 12px; border-radius: 10px; }"
             "QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #06b6d4, stop:1 #8b5cf6); border: none; color: #fff; font-weight: 600; }"
         )
         self.live_btn.toggled.connect(self.live_toggled)
         self.perm_btn = QPushButton("🛡 安全", checkable=True, toolTip="切换权限：安全模式（高风险操作需确认） / 允许完全访问（免确认且不拦截）")
+        self.perm_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.perm_btn.setStyleSheet(
-            "QPushButton { padding: 3px 8px; font-size: 11.5px; border-radius: 10px; color: #a1a1aa; }"
+            "QPushButton { padding: 3px 10px; font-size: 11.5px; border-radius: 10px; color: #a1a1aa; }"
             "QPushButton:checked { background: rgba(239,68,68,215); border: 1px solid #f87171; color: #fff; font-weight: 600; }"
         )
         self.perm_btn.toggled.connect(self.full_access_toggled)
@@ -175,6 +179,8 @@ class Panel(QWidget):
         self.live_btn.blockSignals(True)
         self.live_btn.setChecked(on)
         self.live_btn.setText("● Live 中" if on else "● Live")
+        self.live_btn.adjustSize()
+        self.live_btn.updateGeometry()
         self.live_btn.blockSignals(False)
 
     def apply_settings(self, s: Settings):
@@ -184,6 +190,8 @@ class Panel(QWidget):
         self.perm_btn.blockSignals(True)
         self.perm_btn.setChecked(s.full_access)
         self.perm_btn.setText("⚠ 完全访问" if s.full_access else "🛡 安全")
+        self.perm_btn.adjustSize()
+        self.perm_btn.updateGeometry()
         self.perm_btn.blockSignals(False)
         hk = s.ptt_hotkey.replace("+", "+").title()
         self.hint.setText(f"按住 {hk} 说话 · {s.bar_hotkey.title()} 打开此框 · Esc 连按两次急停")
