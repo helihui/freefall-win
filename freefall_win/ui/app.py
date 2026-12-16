@@ -221,7 +221,6 @@ class FreefallApp:
     def submit(self, text: str, pointer=None):
         self.idle_clear.stop()
         self.overlay.clear_inks()
-        self.panel.start_task(text)
         self.overlay.set_state("thinking", f"“{text}”")
         self.agent.submit(text, pointer, interrupt=True)
 
@@ -254,7 +253,9 @@ class FreefallApp:
     # ------------------------------------------------------------ 大脑事件
     def _on_event(self, kind: str, d: dict):
         ov, panel = self.overlay, self.panel
-        if kind == "state":
+        if kind == "task":
+            panel.start_task(d["text"], continued=d.get("continued", False), added=d.get("added", ""))
+        elif kind == "state":
             ov.set_state(d["state"], d.get("text"))
         elif kind == "target":
             ov.fly_to(d["x"], d["y"], d.get("label", ""))

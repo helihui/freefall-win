@@ -58,10 +58,10 @@ class Agent:
         self._thread: threading.Thread | None = None
         self.provider = None
         self._web_state = ""
-        # 多句间隔补充/纠偏上下文（18 秒滑动窗口）
-        self._recent_utterances: list[str] = []
+        # 未完成指令队列：前一条没 done 之前，用户再说话一律追加补充，绝不清除未处理内容
+        self._pending_utterances: list[str] = []
         self._recent_steps: list[str] = []
-        self._recent_t: float = 0.0
+        self._last_done_t: float = 0.0
         self._gen: int = 0  # 任务代数，用于打断重规划时避免旧线程清理影响新任务
 
     # ------------------------------------------------------------ 外部接口
@@ -85,22 +85,25 @@ class Agent:
         text = (text or "").strip()
         if not text:
             return False
-        if self.busy:
+        was_busy = self.busy
+        if was_busy:
             if not interrupt:
                 return False
-            self.cancel("收到新补充，正在重新处理")
+            # 打断是为了追加补充，不清空未完成的指令队列
+            self.cancel("收到补充，合并重新规划", clear_pending=False)
             if self._thread and self._thread.is_alive():
                 self._thread.join(timeout=0.6)
-        now = time.monotonic()
-        if now - self._recent_t <= 18.0 and self._recent_utterances:
-            self._recent_utterances = (self._recent_utterances + [text])[-4:]
+        # 如果上一条还没真正完成（仍在 _pending_utterances 中），一律保留并追加补充！
+        if self._pending_utterances:
+            self._pending_utterances = (self._pending_utterances + [text])[-6:]
+            continued = True
         else:
-            self._recent_utterances = [text]
+            self._pending_utterances = [text]
             self._recent_steps = []
-        self._recent_t = now
+            continued = False
         self._gen += 1
         gen = self._gen
-        utterances = list(self._recent_utterances)
+        utterances = list(self._pending_utterances)
         prior_steps = list(self._recent_steps)
         # 每次任务使用独立的 stop Event，彻底杜绝旧线程被新任务 clear() 误唤醒
         self.stop = threading.Event()
@@ -108,12 +111,15 @@ class Agent:
         self.busy = True
         self.executor.mode = self.s.mode
         self._thread = threading.Thread(
-            target=self._run, args=(text, pointer, gen, utterances, prior_steps, self.stop), daemon=True, name="agent"
+            target=self._run, args=(text, pointer, gen, utterances, prior_steps, self.stop, continued), daemon=True, name="agent"
         )
         self._thread.start()
         return True
 
-    def cancel(self, reason: str = "已停止") -> None:
+    def cancel(self, reason: str = "已停止", *, clear_pending: bool = True) -> None:
+        if clear_pending:
+            self._pending_utterances.clear()
+            self._recent_steps.clear()
         if not self.busy:
             return
         self.stop.set()
@@ -159,26 +165,35 @@ class Agent:
     # ------------------------------------------------------------ 主循环
     def _run(self, text: str, pointer: tuple[int, int] | None, gen: int = 0,
              utterances: list[str] | None = None, prior_steps: list[str] | None = None,
-             stop: threading.Event | None = None) -> None:
+             stop: threading.Event | None = None, continued: bool = False) -> None:
         stop = stop or self.stop
         self.started_at = time.monotonic()
         mode = self.s.mode
-        display_task = " → ".join(utterances) if (utterances and len(utterances) > 1) else text
-        record = {"t": time.time(), "task": display_task, "mode": mode, "provider": f"{self.s.provider}:{self.s.effective_model()}",
+        # 把所有未处理的指令合成为完整主任务，避免模型遗忘前面说的内容
+        full_task = " ； ".join(utterances) if (utterances and len(utterances) > 1) else text
+        record = {"t": time.time(), "task": full_task, "mode": mode, "provider": f"{self.s.provider}:{self.s.effective_model()}",
                   "steps": [], "summary": "", "ok": False}
-        self.emit("task", {"text": display_task, "mode": mode})
+        self.emit("task", {"text": full_task, "added": text, "continued": continued, "mode": mode})
         try:
             if time.monotonic() - self.history_t > 900:
                 self.history.clear()
-            if self._try_instant(text, pointer, record):
+            if (not utterances or len(utterances) <= 1) and self._try_instant(text, pointer, record):
                 record["ok"] = True
+                if gen == self._gen:
+                    self._pending_utterances.clear()
+                    self._recent_steps.clear()
                 return
-            summary = self._plan_loop(text, mode, record, utterances=utterances, prior_steps=prior_steps, stop=stop)
+            summary = self._plan_loop(full_task, mode, record, utterances=utterances, prior_steps=prior_steps, stop=stop)
             record["summary"] = summary or ""
             record["ok"] = summary is not None
             if summary is not None:
-                self.history.append(f"user: {display_task} -> you: {summary}")
+                self.history.append(f"user: {full_task} -> you: {summary}")
                 self.history_t = time.monotonic()
+                if gen == self._gen:
+                    # 只有真正完成任务后，才清空未处理队列
+                    self._pending_utterances.clear()
+                    self._recent_steps.clear()
+                    self._last_done_t = time.monotonic()
         except ProviderError as e:
             record["summary"] = str(e)
             self.emit("error", {"text": str(e)})
@@ -188,7 +203,6 @@ class Agent:
             self.emit("error", {"text": f"出错了：{e}"})
         finally:
             self.executor.release_everything()
-            self._recent_t = time.monotonic()
             if gen == self._gen:
                 self.busy = False
                 self._log("history.jsonl", record)

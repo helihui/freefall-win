@@ -13,7 +13,7 @@ from .. import win32
 from ..config import MODES, Settings, data_dir
 
 MODE_LABELS = [("dry-run", "演练"), ("background", "后台"), ("drive", "驾驶"), ("guide", "引导")]
-ICONS = {"run": "◌", "ok": "✓", "failed": "✕", "denied": "⊘", "say": "💬", "info": "·"}
+ICONS = {"run": "◌", "ok": "✓", "failed": "✕", "denied": "⊘", "say": "💬", "user": "🎙", "info": "·"}
 
 
 class Panel(QWidget):
@@ -156,15 +156,25 @@ class Panel(QWidget):
         self.ask.setFocus()
 
     # ------------------------------------------------------------ 任务展示
-    def start_task(self, text: str):
+    def start_task(self, text: str, *, continued: bool = False, added: str = ""):
+        """更新当前任务标题并追加到连续对话流，绝不清除用户前面说过的内容。"""
+        if not getattr(self, "_has_live_log", False):
+            self.steps.clear()
+            self._has_live_log = True
         self.task.setText(text)
-        self.steps.clear()
-        self.timing.setText("")
         self.stop.show()
+        if continued and added:
+            self.add_line(f"补充：{added}", "user")
+        else:
+            self.add_line(added or text, "user")
+        # 仅保留最近 80 条记录，防止无限增长
+        while self.steps.count() > 80:
+            self.steps.takeItem(0)
 
     def add_line(self, text: str, status: str = "info") -> QListWidgetItem:
         it = QListWidgetItem(f"{ICONS.get(status, '·')}  {text}")
-        color = {"ok": "#86efac", "failed": "#fca5a5", "denied": "#fcd34d", "say": "#a5f3fc", "run": "#e4e4e7"}.get(status, "#a1a1aa")
+        color = {"ok": "#86efac", "failed": "#fca5a5", "denied": "#fcd34d", "say": "#a5f3fc",
+                 "user": "#c4b5fd", "run": "#e4e4e7"}.get(status, "#a1a1aa")
         it.setForeground(QColor(color))
         self.steps.addItem(it)
         self.steps.scrollToBottom()

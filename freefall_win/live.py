@@ -366,9 +366,7 @@ class VADLiveSession:
                                 self.agent.cancel("已按语音停止")
                                 self.agent.emit("state", {"state": "paused", "text": "已停止，继续聆听…"})
                             else:
-                                # 确认为有意义的新指令/补充：如果正在执行则立刻打断并融合重规划
-                                if self.agent.busy:
-                                    self.agent.cancel("收到新语音指令，切换执行")
+                                # 确认为有意义的新指令/补充：不清空未处理指令队列，直接交给 submit(interrupt=True) 合并重规划
                                 self.on_transcript(text)
                         except STTError as e:
                             self.agent.emit("error", {"text": str(e)})
