@@ -36,6 +36,11 @@ class Companion:
         self.fade = 0.0  # 0..1 可见度
         self.hide_at = 0.0
         self.follow_cursor = True
+        # 正在操控的桌面应用窗口（物理像素），绘制蓝色呼吸闪动边框
+        self.target_hwnd: int = 0
+        self.target_rect: tuple[int, int, int, int] | None = None
+        self.target_title: str = ""
+        self.border_fade: float = 0.0
 
 
 class OverlayWindow(QWidget):
@@ -75,17 +80,61 @@ class OverlayWindow(QWidget):
     # ------------------------------------------------------------ 绘制
     def paintEvent(self, _):
         m = self.m
-        if m.fade <= 0.01 and not m.inks:
+        if m.fade <= 0.01 and m.border_fade <= 0.01 and not m.inks:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         now = time.monotonic()
+        if m.border_fade > 0.01 and m.target_rect is not None:
+            self._window_border(p, m.target_rect, now, m.border_fade)
         for ink in m.inks:
             self._ink(p, ink, now)
         if m.fade > 0.01:
             p.setOpacity(m.fade)
             self._companion(p, now)
         p.end()
+
+    def _window_border(self, p: QPainter, rect: tuple[int, int, int, int], now: float, fade: float):
+        """在被操控的桌面应用四周绘制蓝色呼吸闪动边框 + 柔和外光晕（等待确认时为琥珀色）。"""
+        l, t, w, h = rect
+        # 过滤掉不在当前屏幕的窗口
+        if l + w <= self.mon.left or l >= self.mon.left + self.mon.width:
+            return
+        if t + h <= self.mon.top or t >= self.mon.top + self.mon.height:
+            return
+        p1 = self.local(l, t)
+        p2 = self.local(l + w, t + h)
+        # Windows 10/11 无阴影窗口通常有约 7px 不可见调整边，略微内收 2px 更贴合可见边框
+        box = QRectF(p1, p2).adjusted(2, 2, -2, -2)
+        if box.width() < 20 or box.height() < 20:
+            return
+        pulse = 0.5 + 0.5 * math.sin(now * 5.2)  # 柔和呼吸闪动
+        is_paused = self.m.state == "paused"
+        base_col = QColor(245, 158, 11) if is_paused else QColor(56, 189, 248)   # 琥珀 / 霓虹青蓝
+        deep_col = QColor(251, 191, 36) if is_paused else QColor(37, 99, 235)    # 金黄 / 电光蓝
+        p.save()
+        p.setBrush(Qt.NoBrush)
+        # 3 层外扩柔和呼吸光晕
+        for idx, (expand, alpha_base) in enumerate([(8, 35), (5, 70), (2.5, 115)]):
+            c = QColor(deep_col if idx == 0 else base_col)
+            c.setAlpha(int(alpha_base * (0.45 + 0.55 * pulse) * fade))
+            p.setPen(QPen(c, 3.0 - idx * 0.4))
+            p.drawRoundedRect(box.adjusted(-expand, -expand, expand, expand), 10 + expand * 0.4, 10 + expand * 0.4)
+        # 主呼吸边框（流动渐变蓝）
+        grad = QLinearGradient(box.topLeft(), box.bottomRight())
+        sh = (now * 0.45) % 1.0
+        c_hi = QColor(186, 230, 253) if not is_paused else QColor(254, 243, 199)
+        c_hi.setAlpha(int((190 + 65 * pulse) * fade))
+        c_main = QColor(base_col)
+        c_main.setAlpha(int((165 + 90 * pulse) * fade))
+        c_deep = QColor(deep_col)
+        c_deep.setAlpha(int((145 + 95 * pulse) * fade))
+        grad.setColorAt(0.0, c_main)
+        grad.setColorAt(max(0.02, min(0.98, sh)), c_hi)
+        grad.setColorAt(1.0, c_deep)
+        p.setPen(QPen(QBrush(grad), 2.8 + 0.8 * pulse))
+        p.drawRoundedRect(box, 10, 10)
+        p.restore()
 
     def _colors(self):
         return theme.STATE_COLORS.get(self.m.state, theme.STATE_COLORS["idle"])
@@ -297,6 +346,17 @@ class Overlay:
         m.hide_at = 0.0
         self._kick()
 
+    def set_target_window(self, hwnd: int, title: str = ""):
+        """绑定正在操控的桌面应用窗口，显示蓝色呼吸闪动边框；传 0 则淡出隐藏。"""
+        m = self.m
+        m.target_hwnd = int(hwnd or 0)
+        m.target_title = title
+        if m.target_hwnd:
+            r = win32.window_rect(m.target_hwnd)
+            if r and r[2] > 60 and r[3] > 60:
+                m.target_rect = r
+        self._kick()
+
     def ink(self, ink: dict):
         if ink.get("kind") == "clear":
             self.m.inks.clear()
@@ -328,6 +388,18 @@ class Overlay:
             m.hide_at = 0.0
         m.fade += (1.0 if m.visible else -1.0) * dt * 6
         m.fade = max(0.0, min(1.0, m.fade))
+        # 目标应用窗口蓝色呼吸边框实时跟随 + 平滑淡入淡出
+        show_border = bool(m.target_hwnd) and m.state in ("thinking", "working", "paused")
+        if show_border:
+            r = win32.window_rect(m.target_hwnd)
+            if r and r[2] > 60 and r[3] > 60:
+                m.target_rect = r
+            else:
+                show_border = False
+        m.border_fade += (1.0 if show_border else -1.0) * dt * 5.5
+        m.border_fade = max(0.0, min(1.0, m.border_fade))
+        if m.border_fade <= 0.01 and not show_border:
+            m.target_rect = None
         m.level = self.level_fn() if m.state == "listening" else 0.0
         goal = None
         if m.target is not None and not m.follow_cursor:
@@ -343,7 +415,7 @@ class Overlay:
         m.trail = [t for t in m.trail if now - t[1] < 0.4][-40:]
         for w in self.windows:
             w.update()
-        if m.fade <= 0 and not m.inks and not m.trail:
+        if m.fade <= 0 and m.border_fade <= 0 and not m.inks and not m.trail:
             self.timer.stop()
             for w in self.windows:
                 w.update()

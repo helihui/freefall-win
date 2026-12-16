@@ -147,6 +147,8 @@ class Agent:
         els = fut_el.result() if fut_el else []
         uia_ms = (time.perf_counter() - t0) * 1000
         app, title = win32.active_app()
+        if hwnd and not ours and app and app != "Freefall" and title:
+            self.emit("window", {"hwnd": hwnd, "title": title})
         wins = [f"{p}: {t}" if p else t for _h, p, t in win32.list_windows(10)]
         return Observation(frame, els, hwnd, app, title, wins, uia_ms)
 
@@ -516,8 +518,12 @@ class Agent:
             return ex.open(a["target"])
         if v == "focus_window":
             res = ex.focus_window(a["target"])
-            if res == "ok" and feedback is not None:
-                feedback.append(f"Window {a['target']!r} is now focused; do not call focus_window again, proceed with the next UI action.")
+            if res == "ok":
+                fg = win32.foreground_window()
+                if fg:
+                    self.emit("window", {"hwnd": fg, "title": win32.window_title(fg)})
+                if feedback is not None:
+                    feedback.append(f"Window {a['target']!r} is now focused; do not call focus_window again, proceed with the next UI action.")
             return res
         if v == "clipboard":
             if a["text"] is None:

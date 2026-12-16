@@ -259,6 +259,8 @@ class FreefallApp:
             ov.set_state(d["state"], d.get("text"))
         elif kind == "target":
             ov.fly_to(d["x"], d["y"], d.get("label", ""))
+        elif kind == "window":
+            ov.set_target_window(d.get("hwnd", 0), d.get("title", ""))
         elif kind == "step":
             panel.step(d)
         elif kind == "say":
@@ -271,16 +273,20 @@ class FreefallApp:
             panel.timing.setText(f"第 {d['turn']} 轮 · 首条命令 {d['first_line_ms']:.0f}ms · 本轮 {d['turn_ms']:.0f}ms"
                                  f" · 元素 {d['elements']}")
         elif kind == "done":
+            ov.set_target_window(0)
             ov.set_state("done", d["text"], hold=3.0)
             panel.add_line(d["text"], "ok")
         elif kind == "error":
+            ov.set_target_window(0)
             ov.set_state("error", d["text"], hold=5.0)
             panel.add_line(d["text"], "failed")
         elif kind == "stopped":
+            ov.set_target_window(0)
             ov.set_state("paused", d.get("reason", "已停止"), hold=2.5)
             if self.pill.isVisible():
                 self.pill._answer(False)
         elif kind == "idle":
+            ov.set_target_window(0)
             panel.finish(d.get("ok", False), "")
             if ov.m.state not in ("done", "error", "paused"):
                 ov.set_state("idle")
