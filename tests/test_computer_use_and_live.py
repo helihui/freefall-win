@@ -116,3 +116,17 @@ def test_mcp_protocol():
     # 未加 --live 时拒绝 drive 模式
     r3 = srv.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "freefall_run_task", "arguments": {"text": "x", "mode": "drive"}}})
     assert r3["result"].get("isError") is True
+
+
+def test_voice_near_field_and_denoise():
+    import numpy as np
+    from freefall_win import voice
+    t = np.arange(800) / 16000
+    hum = (0.25 * np.sin(2 * np.pi * 60 * t) * 32767).astype(np.int16).tobytes()
+    v = (0.25 * np.sin(2 * np.pi * 1000 * t) * 32767).astype(np.int16).tobytes()
+    h_rms, h_ratio, _ = voice.analyze_voice_frame(hum)
+    v_rms, v_ratio, _ = voice.analyze_voice_frame(v)
+    assert h_ratio < 0.05 and h_rms < 0.01
+    assert v_ratio > 0.90 and v_rms > voice.MIC_THRESHOLDS["near"]
+    clean = voice.denoise_pcm(v * 20)
+    assert len(clean) == len(v) * 20

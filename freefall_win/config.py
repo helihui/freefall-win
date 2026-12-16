@@ -101,6 +101,9 @@ class Settings:
     stt: str = "auto"
     stt_model: str = ""
     stt_base_url: str = ""
+    mic_device: str = ""            # 留空=自动选择真实物理麦克风（自动排除虚拟回环）
+    mic_sensitivity: str = "near"   # very_near(超近场) | near(近场推荐) | normal(标准)
+    block_system_audio: bool = True # 电脑播放音频时自动屏蔽外放串音
     language: str = "zh"            # 语音识别语言提示
     tts: bool = True
     tts_voice: str = ""

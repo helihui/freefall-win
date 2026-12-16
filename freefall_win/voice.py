@@ -15,28 +15,214 @@ from .config import Settings, get_key
 
 RATE = 16000
 
+# 排除回环/虚拟音频/系统混音设备，确保只从真实物理麦克风拾音
+_BAD_MIC = re.compile(
+    r"(stereo\s*mix|立体声混音|what\s*u\s*hear|loopback|cable\s*output|vb-audio|"
+    r"virtual\s*audio|virtual\s*line|todesk|电脑扬声器|声音映射器|主声音捕获|speakers)",
+    re.I,
+)
+
+MIC_THRESHOLDS = {
+    "very_near": 0.065,  # 超近场：需靠近麦克风清晰说话，极强抗干扰
+    "near": 0.042,       # 近场（默认）：正常坐姿近距离说话，过滤远处与背景音
+    "normal": 0.024,     # 标准：安静环境使用
+}
+
+
+def list_microphones() -> list[tuple[int, str]]:
+    """返回可用的真实物理麦克风列表 [(device_index, name), ...]，自动排除回环和虚拟音频。"""
+    try:
+        import sounddevice as sd
+        devs = sd.query_devices()
+        apis = {i: sd.query_hostapis(i)["name"] for i in range(len(sd.query_hostapis()))}
+    except Exception:
+        return []
+    # 按设备名去重，优先 MME / WASAPI（比 WDM-KS 兼容性更好）
+    order = {"Windows WASAPI": 0, "MME": 1, "Windows DirectSound": 2}
+    picked: dict[str, tuple[int, int, str]] = {}
+    for idx, d in enumerate(devs):
+        if d.get("max_input_channels", 0) <= 0:
+            continue
+        name = str(d.get("name") or "").strip()
+        if not name or _BAD_MIC.search(name):
+            continue
+        api = apis.get(d.get("hostapi"), "")
+        if api == "Windows WDM-KS":
+            continue
+        rank = order.get(api, 9)
+        key = name[:28].lower()  # MME 会把超过 31 字节的设备名截断，用前缀去重
+        if key not in picked or rank < picked[key][0]:
+            picked[key] = (rank, idx, name)
+    return [(idx, name) for _r, idx, name in sorted(picked.values(), key=lambda x: (x[0], x[1]))]
+
+
+def pick_mic_index(preferred: str = "") -> int | None:
+    """按用户偏好挑选真实物理麦克风；留空则自动选最佳物理麦克风（绝不选回环设备）。"""
+    mics = list_microphones()
+    if not mics:
+        return None
+    if preferred:
+        pref = preferred.strip().lower()
+        for idx, name in mics:
+            if name.lower() == pref or pref in name.lower():
+                return idx
+    # 优先硬件降噪麦克风（如 ASUS AI Noise-cancelling），其次系统默认物理麦
+    for idx, name in mics:
+        if "noise" in name.lower() or "降噪" in name:
+            return idx
+    return mics[0][0]
+
+
+class SystemAudioMeter:
+    """读取 Windows 默认扬声器实时输出峰值 (0.0~1.0)，用于屏蔽电脑外放音频串音。"""
+
+    def __init__(self):
+        self._meter = None
+        self._ok = False
+        try:
+            import ctypes
+            import comtypes
+            from ctypes import POINTER, c_float, c_uint, c_void_p
+            from comtypes import CLSCTX_ALL, COMMETHOD, GUID, IUnknown
+            try:
+                comtypes.CoInitialize()
+            except OSError:
+                pass
+
+            class IAudioMeterInformation(IUnknown):
+                _iid_ = GUID("{C02216F6-8C67-4B5B-9D00-D008E73E0064}")
+                _methods_ = [COMMETHOD([], ctypes.HRESULT, "GetPeakValue", (["out"], POINTER(c_float), "pfPeak"))]
+
+            class IMMDevice(IUnknown):
+                _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
+                _methods_ = [COMMETHOD([], ctypes.HRESULT, "Activate",
+                                       (["in"], POINTER(GUID), "iid"),
+                                       (["in"], c_uint, "dwClsCtx"),
+                                       (["in"], c_void_p, "pActivationParams"),
+                                       (["out"], POINTER(POINTER(IUnknown)), "ppInterface"))]
+
+            class IMMDeviceEnumerator(IUnknown):
+                _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+                _methods_ = [
+                    COMMETHOD([], ctypes.HRESULT, "EnumAudioEndpoints"),
+                    COMMETHOD([], ctypes.HRESULT, "GetDefaultAudioEndpoint",
+                              (["in"], c_uint, "dataFlow"),
+                              (["in"], c_uint, "role"),
+                              (["out"], POINTER(POINTER(IMMDevice)), "ppEndpoint")),
+                ]
+
+            en = comtypes.CoCreateInstance(GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), IMMDeviceEnumerator, CLSCTX_ALL)
+            dev = en.GetDefaultAudioEndpoint(0, 1)  # eRender, eMultimedia
+            self._meter = dev.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None).QueryInterface(IAudioMeterInformation)
+            self._ok = True
+        except Exception:
+            self._ok = False
+
+    def peak(self) -> float:
+        if not self._ok or self._meter is None:
+            return 0.0
+        try:
+            return float(self._meter.GetPeakValue())
+        except Exception:
+            return 0.0
+
+
+def analyze_voice_frame(pcm: bytes, rate: int = RATE) -> tuple[float, float, np.ndarray]:
+    """分析一帧 PCM16 音频，返回 (人声带通 RMS 0..1, 人声能量占比 0..1, 幅度谱)。
+    高通去低频 + 300-3400Hz 人声带通，可有效过滤风扇声、桌面震动、键盘敲击与远场杂音。"""
+    a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    if a.size < 32:
+        return 0.0, 0.0, np.zeros(1, dtype=np.float32)
+    a = a - float(np.mean(a))
+    # 轻量预加重 / 高通：削弱 <150Hz 低频轰鸣与电源嗡嗡声
+    hp = np.empty_like(a)
+    hp[0] = a[0]
+    hp[1:] = a[1:] - 0.92 * a[:-1]
+    spec = np.abs(np.fft.rfft(hp * np.hanning(hp.size)))
+    freqs = np.fft.rfftfreq(hp.size, d=1.0 / rate)
+    power = spec * spec
+    total = float(np.sum(power)) + 1e-12
+    mask = (freqs >= 300.0) & (freqs <= 3400.0)
+    voice_power = float(np.sum(power[mask]))
+    voice_ratio = voice_power / total
+    full_rms = float(np.sqrt(np.mean(hp * hp)))
+    voice_rms = full_rms * float(np.sqrt(max(0.0, min(1.0, voice_ratio))))
+    return voice_rms, voice_ratio, spec.astype(np.float32)
+
+
+def denoise_pcm(pcm: bytes, noise_spec: np.ndarray | None = None, rate: int = RATE) -> bytes:
+    """频谱门控降噪 + 100Hz 高通滤波（纯 numpy，毫秒级），压低背景稳态噪声保留清晰人声。"""
+    a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    if a.size < 512:
+        return pcm
+    # 一阶高通（约 100Hz）去掉低频底噪和喷麦
+    hp = np.empty_like(a)
+    hp[0] = a[0]
+    hp[1:] = a[1:] - 0.95 * a[:-1]
+    # STFT 谱减降噪（窗长 512，步长 256）
+    win_len, hop = 512, 256
+    win = np.hanning(win_len).astype(np.float32)
+    pad = (hop - (hp.size - win_len) % hop) % hop
+    sig = np.pad(hp, (0, pad))
+    n_frames = 1 + (sig.size - win_len) // hop
+    if n_frames <= 1:
+        return pcm
+    frames = np.lib.stride_tricks.as_strided(
+        sig, shape=(n_frames, win_len), strides=(sig.strides[0] * hop, sig.strides[0])
+    ) * win
+    stft = np.fft.rfft(frames, axis=1)
+    mag = np.abs(stft)
+    phase = np.angle(stft)
+    # 估计噪声底谱：用外部静默谱或取各频点能量最低的 20% 分位
+    if noise_spec is not None and noise_spec.size == mag.shape[1]:
+        noise = noise_spec.reshape(1, -1) * 1.35
+    else:
+        noise = np.percentile(mag, 20, axis=0, keepdims=True) * 1.45
+    # 柔和维纳增益，避免音乐噪声失真
+    snr = np.maximum(mag - noise, 0.0) / (mag + 1e-8)
+    gain = np.maximum(0.12, snr)
+    # 同时衰减 <120Hz 和 >6500Hz 的非人声频段
+    freqs = np.fft.rfftfreq(win_len, d=1.0 / rate)
+    band = np.where((freqs >= 120) & (freqs <= 6500), 1.0, 0.2).reshape(1, -1)
+    clean_stft = (mag * gain * band) * np.exp(1j * phase)
+    clean_frames = np.fft.irfft(clean_stft, axis=1) * win
+    out = np.zeros(sig.size, dtype=np.float32)
+    norm = np.zeros(sig.size, dtype=np.float32)
+    w2 = win * win
+    for i in range(n_frames):
+        s0 = i * hop
+        out[s0:s0 + win_len] += clean_frames[i]
+        norm[s0:s0 + win_len] += w2
+    out = out / np.maximum(norm, 1e-6)
+    out = np.clip(out[:hp.size], -1.0, 1.0)
+    return (out * 32767.0).astype(np.int16).tobytes()
+
 
 class Recorder:
-    def __init__(self):
+    def __init__(self, device_name: str = ""):
+        self.device_name = device_name
         self.stream = None
         self.chunks: list[bytes] = []
         self.level = 0.0
         self.error = ""
 
-    def start(self) -> bool:
+    def start(self, device_name: str | None = None) -> bool:
         import sounddevice as sd
+        if device_name is not None:
+            self.device_name = device_name
         self.chunks = []
         self.level = 0.0
         self.error = ""
 
         def cb(indata, frames, t, status):
-            self.chunks.append(bytes(indata))
-            a = np.frombuffer(indata, dtype=np.int16).astype(np.float32)
-            rms = float(np.sqrt(np.mean(a * a))) / 32768 if a.size else 0.0
-            self.level = 0.6 * self.level + 0.4 * min(1.0, rms * 12)
+            b = bytes(indata)
+            self.chunks.append(b)
+            v_rms, _ratio, _spec = analyze_voice_frame(b, RATE)
+            self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 14)
 
         try:
-            self.stream = sd.RawInputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=800, callback=cb)
+            dev = pick_mic_index(self.device_name)
+            self.stream = sd.RawInputStream(device=dev, samplerate=RATE, channels=1, dtype="int16", blocksize=800, callback=cb)
             self.stream.start()
             return True
         except Exception as e:  # noqa: BLE001
@@ -135,10 +321,12 @@ def _transcribe_chat_audio(base: str, model: str, key: str, wav_bytes: bytes, la
     return str(msg).strip()
 
 
-def transcribe(pcm: bytes, s: Settings) -> str:
+def transcribe(pcm: bytes, s: Settings, *, denoise: bool = True) -> str:
     pcm = trim_silence(pcm)
     if len(pcm) < RATE * 2 * 0.25:  # 少于 0.25 秒
         return ""
+    if denoise:
+        pcm = denoise_pcm(pcm, rate=RATE)
     kind = _pick_stt(s)
     if kind in ("openai", "groq", "custom"):
         from .providers import client_for
@@ -223,6 +411,8 @@ class Speaker:
         self.q: queue.Queue = queue.Queue()
         self.enabled = True
         self.voice_pref = ""
+        self.speaking = False
+        self.last_spoke_at = 0.0
         self._purge = threading.Event()
         threading.Thread(target=self._loop, daemon=True, name="tts").start()
 
@@ -259,11 +449,16 @@ class Speaker:
                 if pick is not None:
                     v.Voice = pick
                 v.Rate = 1
-                v.Speak(text, 1)  # 异步
-                while not v.WaitUntilDone(50):
-                    if self._purge.is_set():
-                        v.Speak("", 3)
-                        break
+                self.speaking = True
+                try:
+                    v.Speak(text, 1)  # 异步
+                    while not v.WaitUntilDone(50):
+                        if self._purge.is_set():
+                            v.Speak("", 3)
+                            break
+                finally:
+                    self.speaking = False
+                    self.last_spoke_at = time.monotonic()
             except Exception:
                 pass
 

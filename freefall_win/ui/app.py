@@ -40,7 +40,7 @@ class FreefallApp:
         self.s = Settings.load()
         self.b = Bridge()
         self.overlay = Overlay()
-        self.recorder = Recorder()
+        self.recorder = Recorder(self.s.mic_device)
         self.live_session = None
         self.overlay.level_fn = lambda: (self.live_session.level if (self.live_session and self.live_session.active) else self.recorder.level)
         self.speaker = Speaker()
@@ -143,6 +143,7 @@ class FreefallApp:
         self.hooks.set_hotkeys(s.ptt_hotkey, s.bar_hotkey)
         self.speaker.enabled = s.tts
         self.speaker.voice_pref = s.tts_voice
+        self.recorder.device_name = s.mic_device
         for k, a in self.mode_actions.items():
             a.setChecked(k == s.mode)
         self.overlay.set_state("done", f"设置已保存 · {s.preset.label}", hold=2)
@@ -151,7 +152,7 @@ class FreefallApp:
         if on:
             if self.live_session and self.live_session.active:
                 return
-            self.live_session = make_live(self.s, self.agent, lambda txt: self.b.transcript.emit(txt, ""))
+            self.live_session = make_live(self.s, self.agent, lambda txt: self.b.transcript.emit(txt, ""), speaker=self.speaker)
             self.live_session.start()
             self.panel.set_live_state(True)
             self.live_action.blockSignals(True)
@@ -182,7 +183,7 @@ class FreefallApp:
             self.agent.cancel("你按下了说话键，已停止当前任务")
         self.ptt_pointer = win32.cursor_pos()
         self.ptt_t = time.monotonic()
-        if not self.recorder.start():
+        if not self.recorder.start(self.s.mic_device):
             self.overlay.set_state("error", self.recorder.error, hold=3)
             return
         self.overlay.clear_inks()

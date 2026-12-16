@@ -96,10 +96,24 @@ class SettingsDialog(QDialog):
         self.voice = QLineEdit(placeholderText="语音名关键字，如 Huihui / Xiaoxiao，留空自动")
         self.ptt = QLineEdit()
         self.bar = QLineEdit()
+        self.mic_device = QComboBox()
+        self.mic_device.addItem("自动（仅真实物理麦克风，优先硬件降噪）", "")
+        from ..voice import list_microphones
+        for _idx, name in list_microphones():
+            self.mic_device.addItem(name, name)
+        self.mic_sens = QComboBox()
+        for k, lbl in [("very_near", "超近场（贴近麦克风，极强抗干扰）"),
+                       ("near", "近场（推荐，过滤远处杂音与外放）"),
+                       ("normal", "标准（安静环境）")]:
+            self.mic_sens.addItem(lbl, k)
+        self.block_sys_audio = QCheckBox("屏蔽电脑音频外放（扬声器出声时自动压制串音）")
         self.live_backend = QComboBox()
         for k, lbl in LIVE_CHOICES.items():
             self.live_backend.addItem(lbl, k)
         self.live_model = QLineEdit(placeholderText="留空用默认（gemini-4-live / gpt-realtime-2.1）")
+        f2.addRow("麦克风", self.mic_device)
+        f2.addRow("拾音距离", self.mic_sens)
+        f2.addRow("", self.block_sys_audio)
         f2.addRow("Live 实时引擎", self.live_backend)
         f2.addRow("Live 模型", self.live_model)
         f2.addRow("语音识别", self.stt)
@@ -187,6 +201,9 @@ class SettingsDialog(QDialog):
         self.fmt.setCurrentIndex(max(0, self.fmt.findData(s.api_format)))
         self.space.setCurrentIndex(max(0, self.space.findData(s.coord_space)))
         self.stt.setCurrentIndex(max(0, self.stt.findData(s.stt)))
+        self.mic_device.setCurrentIndex(max(0, self.mic_device.findData(s.mic_device)))
+        self.mic_sens.setCurrentIndex(max(0, self.mic_sens.findData(s.mic_sensitivity)))
+        self.block_sys_audio.setChecked(s.block_system_audio)
         self.live_backend.setCurrentIndex(max(0, self.live_backend.findData(s.live_backend)))
         self.live_model.setText(s.live_model)
         self.stt_model.setText(s.stt_model)
@@ -258,6 +275,9 @@ class SettingsDialog(QDialog):
         s.api_format = self.fmt.currentData()
         s.coord_space = self.space.currentData()
         s.stt = self.stt.currentData()
+        s.mic_device = self.mic_device.currentData() or ""
+        s.mic_sensitivity = self.mic_sens.currentData() or "near"
+        s.block_system_audio = self.block_sys_audio.isChecked()
         s.live_backend = self.live_backend.currentData()
         s.live_model = self.live_model.text().strip()
         s.stt_model = self.stt_model.text().strip()

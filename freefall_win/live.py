@@ -22,7 +22,8 @@ import numpy as np
 from . import capture, uia, win32
 from .agent import Agent
 from .config import Settings, get_key
-from .voice import RATE, STTError, transcribe
+from .voice import (MIC_THRESHOLDS, RATE, Speaker, STTError, SystemAudioMeter,
+                    analyze_voice_frame, denoise_pcm, pick_mic_index, transcribe)
 
 LIVE_SYSTEM = (
     "You are Freefall Live, a real-time voice and screen assistant on Windows. "
@@ -216,13 +217,18 @@ class _AudioOut:
 # ============================================================================
 
 class VADLiveSession:
-    """持续监听麦克风，自适应能量 VAD 自动检测你开口说话与停顿，
-    说完自动转写并交给主 Agent 执行。无需任何按住热键！"""
+    """持续监听真实物理麦克风：
+    - 仅接收真实物理麦克风（自动排除立体声混音/虚拟音频）
+    - 监测电脑扬声器电平 + 软件自身 TTS 状态，彻底屏蔽电脑外放与自激
+    - 300-3400Hz 人声带通 + 近场距离门槛 + 连续 150ms 人声确认，只听近处清晰人声
+    - 发送识别前先做频谱降噪"""
 
-    def __init__(self, settings: Settings, agent: Agent, on_transcript: Callable[[str], None]):
+    def __init__(self, settings: Settings, agent: Agent, on_transcript: Callable[[str], None],
+                 speaker: Speaker | None = None):
         self.s = settings
         self.agent = agent
         self.on_transcript = on_transcript
+        self.speaker = speaker
         self._stop = threading.Event()
         self._stream = None
         self.level = 0.0
@@ -254,19 +260,23 @@ class VADLiveSession:
         def cb(indata, frames, t, status):
             q.put(bytes(indata))
 
+        dev = pick_mic_index(self.s.mic_device)
         try:
-            self._stream = sd.RawInputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=800, callback=cb)
+            self._stream = sd.RawInputStream(device=dev, samplerate=RATE, channels=1, dtype="int16", blocksize=800, callback=cb)
             self._stream.start()
         except Exception as e:  # noqa: BLE001
             self.agent.emit("error", {"text": f"持续聆听无法打开麦克风：{e}"})
             self.active = False
             return
 
-        self.agent.emit("state", {"state": "listening", "text": "持续聆听中，直接说话即可"})
+        meter = SystemAudioMeter() if self.s.block_system_audio else None
+        base_thr = MIC_THRESHOLDS.get(self.s.mic_sensitivity, MIC_THRESHOLDS["near"])
+        self.agent.emit("state", {"state": "listening", "text": "近场聆听中（已开启降噪与防串音）"})
         noise_floor = 0.012
         speaking = False
         speech_buf: list[bytes] = []
         pre_buf: list[bytes] = []
+        hit_streak = 0
         silence_chunks = 0
 
         while not self._stop.is_set():
@@ -274,50 +284,66 @@ class VADLiveSession:
                 chunk = q.get(timeout=0.1)
             except queue.Empty:
                 continue
-            if self.agent.busy:
-                # 执行任务期间忽略环境音，防止自激
+            # 1. 任务执行中或软件自身正在播报 TTS（含尾音 0.55 秒）：完全闭麦防自激
+            tts_busy = bool(self.speaker and (self.speaker.speaking or time.monotonic() - self.speaker.last_spoke_at < 0.55))
+            if self.agent.busy or tts_busy:
                 speaking = False
                 speech_buf.clear()
+                pre_buf.clear()
+                hit_streak = 0
                 silence_chunks = 0
                 self.level = 0.0
                 continue
-            a = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
-            rms = float(np.sqrt(np.mean(a * a))) / 32768 if a.size else 0.0
-            self.level = 0.6 * self.level + 0.4 * min(1.0, rms * 14)
-            thr = max(0.018, noise_floor * 2.8)
+
+            # 2. 检测电脑扬声器是否正在外放（视频/音乐/系统音）
+            sys_peak = meter.peak() if meter is not None else 0.0
+            v_rms, v_ratio, _spec = analyze_voice_frame(chunk, RATE)
+            self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 12)
+
+            # 动态近场门槛：基础近场门槛 + 自适应环境噪声 + 电脑外放强压制
+            thr = max(base_thr, noise_floor * 3.0)
+            if self.s.block_system_audio and sys_peak > 0.015:
+                thr = max(thr, base_thr * 2.2 + sys_peak * 0.22)
+
+            is_near_voice = (v_rms > thr) and (v_ratio >= 0.42)
 
             if not speaking:
                 pre_buf.append(chunk)
                 if len(pre_buf) > 8:  # 保留 400ms 开头
                     pre_buf.pop(0)
-                if rms > thr:
-                    speaking = True
-                    speech_buf = list(pre_buf)
-                    silence_chunks = 0
-                    self.agent.prefetch()
-                    self.agent.emit("state", {"state": "listening", "text": "正在听你说话…"})
+                if is_near_voice:
+                    hit_streak += 1
+                    if hit_streak >= 3:  # 连续 150ms 都是近场人声才触发（过滤敲键盘/点鼠标/瞬态杂音）
+                        speaking = True
+                        speech_buf = list(pre_buf)
+                        silence_chunks = 0
+                        hit_streak = 0
+                        self.agent.prefetch()
+                        self.agent.emit("state", {"state": "listening", "text": "正在听你说话…"})
                 else:
-                    noise_floor = 0.96 * noise_floor + 0.04 * rms
+                    hit_streak = 0
+                    if sys_peak <= 0.015:
+                        noise_floor = 0.96 * noise_floor + 0.04 * v_rms
             else:
                 speech_buf.append(chunk)
-                if rms > thr * 0.7:
+                if v_rms > thr * 0.62 and v_ratio >= 0.35:
                     silence_chunks = 0
                 else:
                     silence_chunks += 1
-                # 停顿约 0.85 秒（17 个 50ms 块）或连续说超过 18 秒则截断识别
                 if silence_chunks >= 17 or len(speech_buf) >= 360:
                     pcm = b"".join(speech_buf)
                     speaking = False
                     speech_buf = []
                     silence_chunks = 0
                     if len(pcm) >= RATE * 2 * 0.45:
-                        self.agent.emit("state", {"state": "thinking", "text": "识别中…"})
+                        self.agent.emit("state", {"state": "thinking", "text": "降噪识别中…"})
                         try:
-                            text = transcribe(pcm, self.s)
+                            clean = denoise_pcm(pcm, rate=RATE)
+                            text = transcribe(clean, self.s, denoise=False)
                             if text:
                                 self.on_transcript(text)
                             else:
-                                self.agent.emit("state", {"state": "listening", "text": "持续聆听中…"})
+                                self.agent.emit("state", {"state": "listening", "text": "近场聆听中…"})
                         except STTError as e:
                             self.agent.emit("error", {"text": str(e)})
                         except Exception as e:  # noqa: BLE001
@@ -366,14 +392,22 @@ class GeminiLiveSession:
         screen = capture.ScreenStream(max_edge=1024, fps=1.0)
         mic_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=32)
         loop = asyncio.get_running_loop()
+        meter = SystemAudioMeter() if self.s.block_system_audio else None
+        base_thr = MIC_THRESHOLDS.get(self.s.mic_sensitivity, MIC_THRESHOLDS["near"])
+        gate_hold = [0.0]
 
         def mic_cb(indata, frames, t, status):
             b = bytes(indata)
-            a = np.frombuffer(b, dtype=np.int16).astype(np.float32)
-            rms = float(np.sqrt(np.mean(a * a))) / 32768 if a.size else 0.0
-            self.level = 0.6 * self.level + 0.4 * min(1.0, rms * 14)
+            v_rms, v_ratio, _ = analyze_voice_frame(b, 16000)
+            self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 12)
+            sys_peak = meter.peak() if meter is not None else 0.0
+            thr = base_thr * (2.2 if (self.s.block_system_audio and sys_peak > 0.015) else 1.0)
+            now = time.monotonic()
+            if v_rms > thr and v_ratio >= 0.40:
+                gate_hold[0] = now + 0.6
             if not out.playing:
-                loop.call_soon_threadsafe(lambda: mic_q.put_nowait(b) if not mic_q.full() else None)
+                payload = b if now <= gate_hold[0] else (b"\x00" * len(b))
+                loop.call_soon_threadsafe(lambda p=payload: mic_q.put_nowait(p) if not mic_q.full() else None)
 
         mic = None
         try:
@@ -391,7 +425,7 @@ class GeminiLiveSession:
                 await asyncio.wait_for(ws.recv(), timeout=15)  # setupComplete
                 out.start()
                 screen.start()
-                mic = sd.RawInputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1600, callback=mic_cb)
+                mic = sd.RawInputStream(device=pick_mic_index(self.s.mic_device), samplerate=16000, channels=1, dtype="int16", blocksize=1600, callback=mic_cb)
                 mic.start()
                 self.agent.emit("state", {"state": "listening", "text": "Gemini Live 已连接，直接说话"})
 
@@ -506,14 +540,22 @@ class OpenAIRealtimeSession:
         screen = capture.ScreenStream(max_edge=1024, fps=0.5)
         mic_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=32)
         loop = asyncio.get_running_loop()
+        meter = SystemAudioMeter() if self.s.block_system_audio else None
+        base_thr = MIC_THRESHOLDS.get(self.s.mic_sensitivity, MIC_THRESHOLDS["near"])
+        gate_hold = [0.0]
 
         def mic_cb(indata, frames, t, status):
             b = bytes(indata)
-            a = np.frombuffer(b, dtype=np.int16).astype(np.float32)
-            rms = float(np.sqrt(np.mean(a * a))) / 32768 if a.size else 0.0
-            self.level = 0.6 * self.level + 0.4 * min(1.0, rms * 14)
+            v_rms, v_ratio, _ = analyze_voice_frame(b, 24000)
+            self.level = 0.6 * self.level + 0.4 * min(1.0, v_rms * 12)
+            sys_peak = meter.peak() if meter is not None else 0.0
+            thr = base_thr * (2.2 if (self.s.block_system_audio and sys_peak > 0.015) else 1.0)
+            now = time.monotonic()
+            if v_rms > thr and v_ratio >= 0.40:
+                gate_hold[0] = now + 0.6
             if not out.playing:
-                loop.call_soon_threadsafe(lambda: mic_q.put_nowait(b) if not mic_q.full() else None)
+                payload = b if now <= gate_hold[0] else (b"\x00" * len(b))
+                loop.call_soon_threadsafe(lambda p=payload: mic_q.put_nowait(p) if not mic_q.full() else None)
 
         mic = None
         try:
@@ -534,7 +576,7 @@ class OpenAIRealtimeSession:
                 }))
                 out.start()
                 screen.start()
-                mic = sd.RawInputStream(samplerate=24000, channels=1, dtype="int16", blocksize=2400, callback=mic_cb)
+                mic = sd.RawInputStream(device=pick_mic_index(self.s.mic_device), samplerate=24000, channels=1, dtype="int16", blocksize=2400, callback=mic_cb)
                 mic.start()
                 self.agent.emit("state", {"state": "listening", "text": "OpenAI Realtime 已连接，直接说话"})
 
@@ -610,9 +652,9 @@ class OpenAIRealtimeSession:
             self.agent.emit("state", {"state": "idle"})
 
 
-def make_live(settings: Settings, agent: Agent, on_transcript: Callable[[str], None]):
+def make_live(settings: Settings, agent: Agent, on_transcript: Callable[[str], None], speaker: Speaker | None = None):
     if settings.live_backend == "gemini-live":
         return GeminiLiveSession(settings, agent)
     if settings.live_backend == "openai-realtime":
         return OpenAIRealtimeSession(settings, agent)
-    return VADLiveSession(settings, agent, on_transcript)
+    return VADLiveSession(settings, agent, on_transcript, speaker=speaker)
