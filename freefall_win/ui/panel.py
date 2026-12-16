@@ -120,6 +120,10 @@ class Panel(QWidget):
         self.steps = QListWidget()
         self.steps.setMinimumHeight(170)
         self.steps.setWordWrap(True)
+        self.steps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.steps.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.steps.verticalScrollBar().rangeChanged.connect(lambda _min, _max: self._on_scroll_range(_max))
+        self._stick_bottom = True
         lay.addWidget(self.steps)
         self.timing = QLabel("", objectName="Muted")
         lay.addWidget(self.timing)
@@ -140,6 +144,7 @@ class Panel(QWidget):
             else:
                 b.hide()
         self.sug_box.setVisible(bool(self.current_suggestions))
+        self.scroll_bottom()
 
     def _pick_suggestion(self, idx: int):
         if 0 <= idx < len(self.current_suggestions):
@@ -195,6 +200,7 @@ class Panel(QWidget):
         self.raise_()
         self.activateWindow()
         self.ask.setFocus()
+        self.scroll_bottom()
 
     # ------------------------------------------------------------ 任务展示
     def start_task(self, text: str, *, continued: bool = False, added: str = ""):
@@ -212,13 +218,27 @@ class Panel(QWidget):
         while self.steps.count() > 80:
             self.steps.takeItem(0)
 
+    def _on_scroll_range(self, maximum: int):
+        if self._stick_bottom:
+            self.steps.verticalScrollBar().setValue(maximum)
+
+    def scroll_bottom(self):
+        self._stick_bottom = True
+        sb = self.steps.verticalScrollBar()
+        sb.setValue(sb.maximum())
+        self.steps.scrollToBottom()
+        QTimer.singleShot(0, lambda: (
+            self.steps.verticalScrollBar().setValue(self.steps.verticalScrollBar().maximum()),
+            self.steps.scrollToBottom(),
+        ))
+
     def add_line(self, text: str, status: str = "info") -> QListWidgetItem:
         it = QListWidgetItem(f"{ICONS.get(status, '·')}  {text}")
         color = {"ok": "#86efac", "failed": "#fca5a5", "denied": "#fcd34d", "say": "#a5f3fc",
                  "user": "#c4b5fd", "run": "#e4e4e7"}.get(status, "#a1a1aa")
         it.setForeground(QColor(color))
         self.steps.addItem(it)
-        self.steps.scrollToBottom()
+        self.scroll_bottom()
         return it
 
     def step(self, data: dict):
@@ -229,6 +249,7 @@ class Panel(QWidget):
             reason = data.get("reason")
             last.setText(f"{ICONS.get(st, '·')}  {text}" + (f"（{reason}）" if reason else ""))
             last.setForeground(QColor({"ok": "#86efac", "failed": "#fca5a5", "denied": "#fcd34d"}.get(st, "#e4e4e7")))
+            self.scroll_bottom()
             return
         it = self.add_line(text + (f"（{data['reason']}）" if data.get("reason") else ""), st)
         it.setData(Qt.UserRole, data.get("raw"))
