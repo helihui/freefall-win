@@ -20,6 +20,7 @@ class Panel(QWidget):
     submitted = Signal(str)
     stop_clicked = Signal()
     mode_changed = Signal(str)
+    full_access_toggled = Signal(bool)
     settings_clicked = Signal()
     mic_clicked = Signal()
     live_toggled = Signal(bool)
@@ -53,6 +54,12 @@ class Panel(QWidget):
             "QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #06b6d4, stop:1 #8b5cf6); border: none; color: #fff; font-weight: 600; }"
         )
         self.live_btn.toggled.connect(self.live_toggled)
+        self.perm_btn = QPushButton("🛡 安全", checkable=True, toolTip="切换权限：安全模式（高风险操作需确认） / 允许完全访问（免确认且不拦截）")
+        self.perm_btn.setStyleSheet(
+            "QPushButton { padding: 3px 8px; font-size: 11.5px; border-radius: 10px; color: #a1a1aa; }"
+            "QPushButton:checked { background: rgba(239,68,68,215); border: 1px solid #f87171; color: #fff; font-weight: 600; }"
+        )
+        self.perm_btn.toggled.connect(self.full_access_toggled)
         gear = QPushButton("⚙", objectName="Icon", toolTip="设置")
         gear.clicked.connect(self.settings_clicked)
         close = QPushButton("✕", objectName="Icon", toolTip="收起 (Esc)")
@@ -60,6 +67,7 @@ class Panel(QWidget):
         head.addWidget(self.title)
         head.addSpacing(6)
         head.addWidget(self.status, 1)
+        head.addWidget(self.perm_btn)
         head.addWidget(self.live_btn)
         head.addWidget(gear)
         head.addWidget(close)
@@ -169,6 +177,10 @@ class Panel(QWidget):
         self.s = s
         for k, b in self.mode_buttons.items():
             b.setChecked(k == s.mode)
+        self.perm_btn.blockSignals(True)
+        self.perm_btn.setChecked(s.full_access)
+        self.perm_btn.setText("⚠ 完全访问" if s.full_access else "🛡 安全")
+        self.perm_btn.blockSignals(False)
         hk = s.ptt_hotkey.replace("+", "+").title()
         self.hint.setText(f"按住 {hk} 说话 · {s.bar_hotkey.title()} 打开此框 · Esc 连按两次急停")
         self.status.setText(f"屏幕 → {s.preset.label}" + (f" · {s.effective_model()}" if s.provider != "demo" else ""))

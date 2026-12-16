@@ -91,6 +91,8 @@ class Settings:
     temperature: float = 0.2
     mode: str = "drive"
     confirmations: bool = True
+    full_access: bool = False       # 允许完全访问：跳过所有高风险确认和命令拦截（请仅对可信任务开启）
+    input_mode: str = "append"      # append(输入框有内容时默认追加) | replace(清空后放入内容)
     max_turns: int = 25
     image_max: int = 1024
     use_elements: bool = True

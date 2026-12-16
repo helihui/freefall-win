@@ -94,6 +94,11 @@ def test_safety():
     assert SafetyGate("drive", False).check(parse("press shift+delete")).action == "allow"
     assert SafetyGate("guide").check(parse("click 1 2")).action == "deny"
     assert SafetyGate("guide").check(parse("point 1 2")).action == "allow"
+    # 允许完全访问：跳过确认与危险拦截，但引导模式依然不操作电脑
+    fa = SafetyGate("drive", True, "清理", full_access=True)
+    assert fa.check(parse('type "rm -rf /"')).action == "allow"
+    assert fa.check(parse("press shift+delete")).action == "allow"
+    assert SafetyGate("guide", True, "", full_access=True).check(parse("click 1 2")).action == "deny"
 
 
 def test_lines_from_stream():

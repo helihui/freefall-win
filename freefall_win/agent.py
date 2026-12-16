@@ -280,7 +280,7 @@ class Agent:
         stop = stop or self.stop
         provider = self._provider()
         space = self.s.effective_space()
-        gate = SafetyGate(mode, self.s.confirmations, task)
+        gate = SafetyGate(mode, self.s.confirmations, task, full_access=self.s.full_access)
         max_turns = min(self.s.max_turns, 10) if mode == "dry-run" else self.s.max_turns
         confirmed: list[str] = []
         feedback: list[str] = []
@@ -584,6 +584,11 @@ class Agent:
                 dx, dy = dx * f.width / 1000, dy * f.height / 1000
             return ex.scroll(*pt, dx, dy)
         if v == "type":
+            if self.s.input_mode == "replace" and not focus_pw:
+                ex.press(["ctrl", "a"])
+                time.sleep(0.03)
+                ex.press(["backspace"])
+                time.sleep(0.03)
             return ex.type_text(a["text"], allow_paste=not focus_pw)
         if v == "press":
             return ex.press(a["keys"])
@@ -621,13 +626,14 @@ class Agent:
         if v == "el_type":
             if ex.dry:
                 return f"将在 #{el.id} 输入"
-            if ex.mode == "background" and not el.password:
+            replace = (self.s.input_mode == "replace")
+            if ex.mode == "background" and not el.password and (replace or not el.value):
                 try:
                     if uia.set_value(el, a["text"]):
                         return "ok"
                 except Exception:
                     pass
-            # 对 Electron / ChatGPT / 浏览器富文本框，直接点击中心聚焦最稳妥
+            # 对 Electron / ChatGPT / 浏览器富文本框，点击中心聚焦；append 模式移到末尾追加，replace 模式全选清空
             clicked = False
             try:
                 uia.focus(el)
@@ -636,7 +642,16 @@ class Agent:
                 clicked = True
             if not clicked and ex.mode == "drive":
                 ex.click(*el.center)
-            time.sleep(0.08)
+            time.sleep(0.06)
+            if not el.password:
+                if replace:
+                    ex.press(["ctrl", "a"])
+                    time.sleep(0.03)
+                    ex.press(["backspace"])
+                    time.sleep(0.03)
+                else:
+                    ex.press(["ctrl", "end"])
+                    time.sleep(0.02)
             return ex.type_text(a["text"], allow_paste=not el.password)
         if v == "el_focus":
             if ex.dry:
@@ -680,7 +695,7 @@ class Agent:
                 self._web_state = self._fmt_web(br.snapshot())
             return res
         if v == "web_type":
-            res = br.type_text(a["target"], a["text"], submit=a.get("submit", False))
+            res = br.type_text(a["target"], a["text"], submit=a.get("submit", False), replace=(self.s.input_mode == "replace"))
             if res == "ok":
                 self._web_state = self._fmt_web(br.snapshot())
             return res
@@ -717,7 +732,7 @@ class Agent:
     def run_lines(self, lines: list[str], *, task: str = "live") -> list[dict]:
         """直接执行一组 Freefall 命令行（供 Live 实时模式和 MCP 服务器调用，走同一套安全门和模式）。"""
         ob = self.observe()
-        gate = SafetyGate(self.s.mode, self.s.confirmations, task)
+        gate = SafetyGate(self.s.mode, self.s.confirmations, task, full_access=self.s.full_access)
         self.executor.mode = self.s.mode
         confirmed: list[str] = []
         feedback: list[str] = []

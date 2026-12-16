@@ -187,12 +187,13 @@ class BrowserCDP:
             time.sleep(0.3)
             return "ok"
 
-    def type_text(self, target: str, text: str, submit: bool = False) -> str:
+    def type_text(self, target: str, text: str, submit: bool = False, replace: bool = False) -> str:
         with self._lock:
             js = f"""(() => {{
               const t = {json.dumps(target)};
               const val = {json.dumps(text)};
               const submit = {json.dumps(bool(submit))};
+              const replace = {json.dumps(bool(replace))};
               let el = null;
               const m = /^w(\\d+)$/i.exec(t.trim());
               if (m && window.__ff_els) el = window.__ff_els[parseInt(m[1], 10) - 1];
@@ -204,12 +205,16 @@ class BrowserCDP:
               el.scrollIntoView({{block: 'center'}});
               el.focus();
               if (el.isContentEditable) {{
-                el.innerText = val;
-                el.dispatchEvent(new InputEvent('input', {{bubbles: true, data: val}}));
+                const cur = el.innerText || '';
+                const nextVal = replace ? val : (cur ? cur + val : val);
+                el.innerText = nextVal;
+                el.dispatchEvent(new InputEvent('input', {{bubbles: true, data: nextVal}}));
               }} else {{
+                const cur = el.value || '';
+                const nextVal = replace ? val : (cur ? cur + val : val);
                 const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
                 const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-                if (setter) setter.call(el, val); else el.value = val;
+                if (setter) setter.call(el, nextVal); else el.value = nextVal;
                 el.dispatchEvent(new Event('input', {{bubbles: true}}));
                 el.dispatchEvent(new Event('change', {{bubbles: true}}));
               }}

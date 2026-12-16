@@ -168,6 +168,10 @@ class SettingsDialog(QDialog):
         for k, lbl in MODES.items():
             self.mode.addItem(lbl, k)
         self.confirm = QCheckBox("发送、删除、支付、输入密码前先问我")
+        self.full_access_cb = QCheckBox("允许完全访问（高风险：免确认且放行所有命令，建议仅用于可信任务）")
+        self.input_mode = QComboBox()
+        for k, lbl in [("append", "追加输入（保留框内已有内容，默认）"), ("replace", "清空后放入（先全选清除再输入）")]:
+            self.input_mode.addItem(lbl, k)
         self.takeover = QCheckBox("驾驶/演练模式下，我一动鼠标键盘就停止")
         self.elements = QCheckBox("读取前台应用的无障碍元素（更准更快）")
         self.som = QCheckBox("视觉编号标注 (SoM)：在发给模型的截图中标出 #N 控件编号")
@@ -177,7 +181,9 @@ class SettingsDialog(QDialog):
         self.turns = QSpinBox(minimum=1, maximum=100)
         self.img = QSpinBox(minimum=640, maximum=2560, singleStep=128)
         f3.addRow("默认模式", self.mode)
+        f3.addRow("输入框内容", self.input_mode)
         f3.addRow("", self.confirm)
+        f3.addRow("", self.full_access_cb)
         f3.addRow("", self.takeover)
         f3.addRow("", self.elements)
         f3.addRow("", self.som)
@@ -270,6 +276,8 @@ class SettingsDialog(QDialog):
         self.bar.setText(s.bar_hotkey)
         self.mode.setCurrentIndex(max(0, self.mode.findData(s.mode)))
         self.confirm.setChecked(s.confirmations)
+        self.full_access_cb.setChecked(s.full_access)
+        self.input_mode.setCurrentIndex(max(0, self.input_mode.findData(s.input_mode)))
         self.takeover.setChecked(s.user_takeover)
         self.elements.setChecked(s.use_elements)
         self.som.setChecked(s.som_overlay)
@@ -351,6 +359,8 @@ class SettingsDialog(QDialog):
         s.bar_hotkey = self.bar.text().strip() or "ctrl+shift+space"
         s.mode = self.mode.currentData()
         s.confirmations = self.confirm.isChecked()
+        s.full_access = self.full_access_cb.isChecked()
+        s.input_mode = self.input_mode.currentData() or "append"
         s.user_takeover = self.takeover.isChecked()
         s.use_elements = self.elements.isChecked()
         s.som_overlay = self.som.isChecked()

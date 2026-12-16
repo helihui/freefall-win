@@ -68,6 +68,7 @@ class FreefallApp:
         self.panel.submitted.connect(self.submit)
         self.panel.stop_clicked.connect(lambda: self.agent.cancel("已停止"))
         self.panel.mode_changed.connect(self.set_mode)
+        self.panel.full_access_toggled.connect(self.set_full_access)
         self.panel.settings_clicked.connect(self.open_settings)
         self.panel.mic_clicked.connect(lambda: self.overlay.set_state("listening", f"按住 {self.s.ptt_hotkey} 说话", hold=2.5))
         self.panel.live_toggled.connect(self.toggle_live)
@@ -127,6 +128,17 @@ class FreefallApp:
         self.panel.apply_settings(self.s)
         for k, a in self.mode_actions.items():
             a.setChecked(k == mode)
+
+    def set_full_access(self, on: bool):
+        self.s.full_access = bool(on)
+        self.s.save()
+        self.agent.reload(self.s)
+        self.panel.apply_settings(self.s)
+        self.overlay.set_state(
+            "paused" if on else "done",
+            "⚠ 已开启完全访问（跳过高风险确认，请注意数据安全）" if on else "🛡 已切换回安全确认模式",
+            hold=2.5,
+        )
 
     def open_settings(self):
         dlg = SettingsDialog(self.s)

@@ -197,3 +197,20 @@ def test_interrupt_and_multi_utterance_merge(monkeypatch):
         time.sleep(0.01)
     assert not ag2.busy
     assert any(k == "done" and d["text"] == "已改向执行" for k, d in events2)
+
+
+def test_input_mode_append_vs_replace(monkeypatch):
+    # 默认 append：不发 ctrl+a/backspace，而是 ctrl+end 追加输入
+    s_app = Settings(provider="openai", coord_space="pixels", mode="drive", input_mode="append")
+    ag1, _, _ = _setup(monkeypatch, s_app, [['type #2 "追加"', 'done "ok"']])
+    _run(ag1, "输入")
+    press_calls1 = [c for c in ag1.executor.calls if c[0] == "press"]
+    assert ("press", ["ctrl", "end"]) in press_calls1
+    assert ("press", ["ctrl", "a"]) not in press_calls1
+
+    # replace：先 ctrl+a + backspace 清空，再放入新内容
+    s_rep = Settings(provider="openai", coord_space="pixels", mode="drive", input_mode="replace")
+    ag2, _, _ = _setup(monkeypatch, s_rep, [['type #2 "新内容"', 'done "ok"']])
+    _run(ag2, "清空输入")
+    press_calls2 = [c for c in ag2.executor.calls if c[0] == "press"]
+    assert ("press", ["ctrl", "a"]) in press_calls2 and ("press", ["backspace"]) in press_calls2

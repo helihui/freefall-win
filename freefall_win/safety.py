@@ -54,13 +54,16 @@ class Verdict:
 
 
 class SafetyGate:
-    def __init__(self, mode: str = "drive", confirmations: bool = True, task: str = ""):
+    def __init__(self, mode: str = "drive", confirmations: bool = True, task: str = "", full_access: bool = False):
         self.mode = mode
         self.confirmations = confirmations
         self.task = task
+        self.full_access = full_access
 
     def check(self, cmd: Command, *, target_name: str = "", target_role: str = "",
               focus_role: str = "", focus_password: bool = False) -> Verdict:
+        if self.full_access and not (self.mode == "guide" and cmd.verb in ACTING):
+            return Verdict("allow", "完全访问模式已放行")
         v = self._check(cmd, target_name, target_role, focus_role, focus_password)
         if v.action == "confirm" and not self.confirmations:
             return Verdict("allow", v.reason + "（确认已关闭）")
