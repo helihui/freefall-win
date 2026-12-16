@@ -33,6 +33,8 @@ flowchart LR
 首次启动会打开设置：选模型提供方、粘贴 API Key（保存在 **Windows 凭据管理器**，不写入任何文件），保存即可。
 没有 Key？选 **演示（无需 Key）**，它会打开记事本写一句问候。
 
+需要自定义助手行为时，打开 **设置 → 行为**，可编辑“系统角色”和“操作规则”。规则会附加到系统提示词中，不会替换 Freefall 必需的操作协议和安全约束。行为页也提供“扫描开始菜单应用”按钮，刷新本机开始菜单应用缓存；扫描结果包含应用名称和 Windows 启动标识（AppID），供模型参考。
+
 | 操作 | 方式 |
 |---|---|
 | 说话下指令 | **按住 `Ctrl+Win`** 说话，松开即执行（Win 键被吞掉，不会弹开始菜单） |
@@ -58,11 +60,19 @@ flowchart LR
   - **剪贴板高速输入与窗口管理**：中文与长文本自动经剪贴板 `Ctrl+V` 输入并还原原剪贴板（密码框除外），支持 `focus_window "标题"` 与 `clipboard` 读写。
 - **MCP 服务器**：`python -m freefall_win mcp [--live]` 通过标准 stdio 暴露 `freefall_observe`、`freefall_act`、`freefall_run_task`、`freefall_windows`、`freefall_stop`，让 Claude Code / Cursor / Codex 直接操控 Windows。
 - **四种模式**：演练（只规划不点击）/ 后台（元素命令走 UIA，像素操作后指针归位）/ 驾驶（真鼠标真键盘）/ 引导（只讲解、指向、画圈画箭头，绝不操作）。
+- **可定制助手行为与本地应用发现**：在“设置 → 行为”编辑系统角色和操作规则；扫描并缓存开始菜单应用名称及 AppID。规划时向模型提供可见运行应用、窗口标题和进程路径，以及本地应用目录，指导其优先复用已运行应用、再选择本地应用，最后才考虑网页。
 - **伴随光标**：每块屏幕一个透明、鼠标穿透、置顶的覆盖层，光标会飞到要操作的位置并拖尾；聆听时光环随音量起伏、思考时流光、暂停琥珀色、出错抖动、完成绿色落地。覆盖层通过 `WDA_EXCLUDEFROMCAPTURE` **不会出现在发给模型的截图里**。
 - **即时命令（中英文）**：“打开记事本”“向下滚动 5”“下一个标签”“复制”“刷新”“按 ctrl+t”“输入 你好”“双击”“再来一次”……约 1 毫秒，不调模型。
 - **语音**：识别支持 OpenAI / Groq Whisper / Gemini / 自定义兼容接口 / 本地 faster-whisper（离线）；回复用 Windows 系统语音离线朗读（中文自动选中文音色）。
 - **安全门**：危险命令文本（`format c:`、`del /s`、`Remove-Item`、`rm -rf`、`iex`…）硬拒绝；点击目标经 UIA 读出真实控件名，是“发送/删除/支付/购买/提交”就弹确认胶囊；向密码框输入、Shift+Delete、会触发回车的多行文本都要确认。
 - **耗时日志**：每轮的截屏、元素采集、首条命令、执行、总耗时写入本机 `%APPDATA%\FreefallWin\runs.jsonl`；任务历史在 `history.jsonl`。
+
+## 设置与本地应用目录
+
+- **系统角色**用于定义助手身份；**操作规则**用于补充操作偏好。两者会附加到内置系统提示词中，必要的命令协议和安全约束仍由 Freefall 保留。
+- 点击“扫描开始菜单应用”会刷新 Windows 开始菜单应用缓存。缓存包含应用名称和 AppID（Windows 启动标识），不是对整块磁盘的 EXE 文件扫描。
+- 规划时会将当前可见运行应用的进程名、窗口标题及可执行文件路径，以及本机开始菜单应用目录提供给模型参考。模型应优先复用匹配的运行中应用；否则选择本地应用，找不到合适应用时再考虑网页。
+- **注意**：模型得到应用目录并不代表所有程序都能被唯一识别或启动；启动仍通过 Freefall 的 `open` 操作完成，执行动作仍受当前模式和安全门约束。
 
 ## 为什么快
 
@@ -104,6 +114,7 @@ point X Y "label" | point #N "label"   circle X Y R   arrow X1 Y1 X2 Y2   highli
 ## 命令行
 
 ```powershell
+.venv\Scripts\python -m freefall_win                    # 启动桌面应用（托盘）
 .venv\Scripts\python -m freefall_win run "打开记事本写一首关于秋天的诗"           # 演练，不动电脑
 .venv\Scripts\python -m freefall_win run "打开记事本写一首关于秋天的诗" --live    # 真执行（会先确认）
 .venv\Scripts\python -m freefall_win run "..." --provider gemini --model gemini-3.5-flash --live
