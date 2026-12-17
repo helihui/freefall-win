@@ -412,3 +412,9 @@ def test_fast_web_primitives_and_dirty_batch():
     assert c_wait.verb == "web_wait" and c_wait.args["target"] == "生成完成"
     c_key = parse('web key "Enter"')
     assert c_key.verb == "web_key" and c_key.args["key"] == "Enter"
+
+    from freefall_win.browser import _js_control_overlay
+    js = _js_control_overlay(True, "freefall-win · 正在点击「发送」")
+    assert "__ff_virtual_cursor" in js
+    assert "__ffMoveCursorToEl" in js
+    assert "正在点击「发送」" in js

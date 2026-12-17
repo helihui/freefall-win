@@ -118,11 +118,55 @@
     return null;
   }
 
+  function elShortName(el, fallback) {
+    if (!el) return String(fallback || "").slice(0, 18);
+    const t = (el.innerText || el.value || el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.title || fallback || "").trim().replace(/\s+/g, " ");
+    return t.slice(0, 18) || String(fallback || "元素").slice(0, 18);
+  }
+
+  function moveVirtualCursorTo(x, y, ripple = true) {
+    setControlOverlay(true);
+    const cur = document.getElementById("__ff_virtual_cursor");
+    if (!cur) return;
+    const cx = Math.max(8, Math.min(window.innerWidth - 24, Math.round(x)));
+    const cy = Math.max(8, Math.min(window.innerHeight - 24, Math.round(y)));
+    cur.style.opacity = "1";
+    cur.style.transform = `translate3d(${cx}px, ${cy}px, 0)`;
+    if (ripple) {
+      const rp = document.createElement("div");
+      rp.style.cssText = [
+        "position:fixed",
+        `left:${cx - 12}px`,
+        `top:${cy - 12}px`,
+        "width:24px", "height:24px", "border-radius:50%",
+        "border:2px solid #38bdf8",
+        "background:rgba(56,189,248,0.22)",
+        "pointer-events:none", "z-index:2147483647",
+        "animation:__ff_cursor_ripple 0.42s ease-out forwards",
+      ].join(";");
+      (document.body || document.documentElement).appendChild(rp);
+      setTimeout(() => rp.remove(), 440);
+    }
+  }
+
+  function moveVirtualCursorToEl(el, ripple = true) {
+    if (!el || !el.getBoundingClientRect) return;
+    const r = el.getBoundingClientRect();
+    moveVirtualCursorTo(r.left + r.width / 2, r.top + r.height / 2, ripple);
+  }
+
+  function updateActionHint(hint) {
+    if (hint) setControlOverlay(true, hint);
+  }
+
   async function doClick(target) {
     const el = resolveEl(target);
     if (!el) return "not_found";
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    updateActionHint(`freefall-win · 正在点击「${elShortName(el, target)}」`);
+    moveVirtualCursorToEl(el, true);
     flashEl(el);
+    await new Promise((r) => setTimeout(r, 85));
     // 完整模拟 Pointer/Mouse 序列以兼容现代 React/Vue 监听
     el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
@@ -137,6 +181,9 @@
     const el = resolveEl(target) || document.activeElement;
     if (!el) return "not_found";
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    const preview = String(text || "").replace(/\s+/g, " ").slice(0, 16);
+    updateActionHint(`freefall-win · 正在输入「${preview}${String(text || "").length > 16 ? "…" : ""}」`);
+    moveVirtualCursorToEl(el, true);
     flashEl(el);
     el.focus();
 
@@ -190,6 +237,8 @@
 
   function doScroll(direction, amount) {
     const d = (direction || "down").toLowerCase();
+    const map = { down: "向下滚动页面", up: "向上滚动页面", top: "回到页面顶部", bottom: "滚动到页面底部" };
+    updateActionHint(`freefall-win · 正在${map[d] || "滚动页面"}`);
     const px = Number(amount) || Math.round(window.innerHeight * 0.72);
     if (d === "top") window.scrollTo({ top: 0, behavior: "instant" });
     else if (d === "bottom") window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
@@ -199,6 +248,7 @@
   }
 
   function doWaitFor(target, timeoutMs = 5000) {
+    updateActionHint(`freefall-win · 正在等待「${String(target || "").slice(0, 16)}」`);
     const hit = () => {
       if (resolveEl(target)) return true;
       const body = (document.body ? document.body.innerText : "").toLowerCase();
@@ -232,6 +282,7 @@
     const el = document.activeElement || document.body || document.documentElement;
     if (!el) return "no_target";
     const k = String(key || "Enter");
+    updateActionHint(`freefall-win · 正在按键 ${k}`);
     el.dispatchEvent(new KeyboardEvent("keydown", { key: k, code: k, bubbles: true, cancelable: true }));
     el.dispatchEvent(new KeyboardEvent("keyup", { key: k, code: k, bubbles: true }));
     return "ok";
@@ -256,6 +307,10 @@
         @keyframes __ff_dot_blink {
           0%, 100% { opacity: 1; transform: scale(1); }
           50% { opacity: 0.45; transform: scale(0.8); }
+        }
+        @keyframes __ff_cursor_ripple {
+          0% { transform: scale(0.45); opacity: 0.95; }
+          100% { transform: scale(1.75); opacity: 0; }
         }
       `;
       (document.head || document.documentElement).appendChild(st);
@@ -284,10 +339,38 @@
       pill.appendChild(dot);
       pill.appendChild(txt);
       root.appendChild(pill);
+
+      // 网页内虚拟鼠标：丝滑飞行 + 青蓝光晕箭头
+      const cur = document.createElement("div");
+      cur.id = "__ff_virtual_cursor";
+      cur.style.cssText = [
+        "position:fixed", "left:0", "top:0", "width:26px", "height:26px",
+        "pointer-events:none", "z-index:2147483647",
+        `transform:translate3d(${Math.round(window.innerWidth / 2)}px, ${Math.round(window.innerHeight / 2)}px, 0)`,
+        "transition:transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s",
+        "filter:drop-shadow(0 3px 8px rgba(14,165,233,0.65))",
+        "opacity:0.9",
+      ].join(";");
+      const svgNS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("width", "24");
+      svg.setAttribute("height", "24");
+      const path = document.createElementNS(svgNS, "path");
+      path.setAttribute("d", "M3 2L20 11L12 13.5L9.5 21L3 2Z");
+      path.setAttribute("fill", "#22d3ee");
+      path.setAttribute("stroke", "#ffffff");
+      path.setAttribute("stroke-width", "1.6");
+      path.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(path);
+      cur.appendChild(svg);
+      root.appendChild(cur);
+
       (document.body || document.documentElement).appendChild(root);
     }
     const txtEl = document.getElementById("__ff_control_text");
-    if (txtEl) txtEl.textContent = label || "freefall-win 正在控制...";
+    if (txtEl && label) txtEl.textContent = label;
+    else if (txtEl && !txtEl.textContent) txtEl.textContent = "freefall-win 正在控制...";
     return "on";
   }
 

@@ -281,7 +281,8 @@ class BrowserCDP:
                 el = (window.__ff_els || []).find(e => ((e.innerText || e.getAttribute('aria-label') || e.placeholder || '') + '').toLowerCase().includes(q));
               }}
               if (!el) return 'not_found';
-              el.scrollIntoView({{block: 'center'}});
+              el.scrollIntoView({{block: 'center', behavior: 'instant'}});
+              if (window.__ffMoveCursorToEl) window.__ffMoveCursorToEl(el);
               el.click();
               return 'ok';
             }})()"""
@@ -306,7 +307,8 @@ class BrowserCDP:
                 el = (window.__ff_els || []).find(e => ((e.placeholder || e.getAttribute('aria-label') || e.innerText || '') + '').toLowerCase().includes(q));
               }}
               if (!el) return 'not_found';
-              el.scrollIntoView({{block: 'center'}});
+              el.scrollIntoView({{block: 'center', behavior: 'instant'}});
+              if (window.__ffMoveCursorToEl) window.__ffMoveCursorToEl(el);
               el.focus();
               if (el.isContentEditable) {{
                 const cur = el.innerText || '';
@@ -504,7 +506,7 @@ def _js_control_overlay(active: bool, label: str) -> str:
       if (!document.getElementById(STYLE_ID)) {{
         const st = document.createElement('style');
         st.id = STYLE_ID;
-        st.textContent = `@keyframes __ff_border_pulse {{ 0%,100% {{ border-color: rgba(56,189,248,0.95); box-shadow: inset 0 0 18px rgba(37,99,235,0.65); }} 50% {{ border-color: rgba(37,99,235,0.45); box-shadow: inset 0 0 8px rgba(56,189,248,0.28); }} }} @keyframes __ff_dot_blink {{ 0%,100% {{ opacity:1; transform:scale(1); }} 50% {{ opacity:0.45; transform:scale(0.8); }} }}`;
+        st.textContent = `@keyframes __ff_border_pulse {{ 0%,100% {{ border-color: rgba(56,189,248,0.95); box-shadow: inset 0 0 18px rgba(37,99,235,0.65); }} 50% {{ border-color: rgba(37,99,235,0.45); box-shadow: inset 0 0 8px rgba(56,189,248,0.28); }} }} @keyframes __ff_dot_blink {{ 0%,100% {{ opacity:1; transform:scale(1); }} 50% {{ opacity:0.45; transform:scale(0.8); }} }} @keyframes __ff_cursor_ripple {{ 0% {{ transform:scale(0.45); opacity:0.95; }} 100% {{ transform:scale(1.75); opacity:0; }} }}`;
         (document.head || document.documentElement).appendChild(st);
       }}
       let root = document.getElementById(ID);
@@ -519,6 +521,28 @@ def _js_control_overlay(active: bool, label: str) -> str:
         const txt = document.createElement('span');
         txt.id = '__ff_control_text';
         pill.appendChild(dot); pill.appendChild(txt); root.appendChild(pill);
+        const cur = document.createElement('div');
+        cur.id = '__ff_virtual_cursor';
+        cur.style.cssText = `position:fixed;left:0;top:0;width:26px;height:26px;pointer-events:none;z-index:2147483647;transform:translate3d(${{Math.round(window.innerWidth/2)}}px,${{Math.round(window.innerHeight/2)}}px,0);transition:transform 0.22s cubic-bezier(0.22,1,0.36,1),opacity 0.2s;filter:drop-shadow(0 3px 8px rgba(14,165,233,0.65));opacity:0.92;`;
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '24'); svg.setAttribute('height', '24');
+        const p = document.createElementNS(ns, 'path');
+        p.setAttribute('d', 'M3 2L20 11L12 13.5L9.5 21L3 2Z');
+        p.setAttribute('fill', '#22d3ee'); p.setAttribute('stroke', '#ffffff'); p.setAttribute('stroke-width', '1.6'); p.setAttribute('stroke-linejoin', 'round');
+        svg.appendChild(p); cur.appendChild(svg); root.appendChild(cur);
+        window.__ffMoveCursorToEl = (el) => {{
+          if (!el || !el.getBoundingClientRect) return;
+          const r = el.getBoundingClientRect();
+          const cx = Math.max(8, Math.min(window.innerWidth - 24, Math.round(r.left + r.width/2)));
+          const cy = Math.max(8, Math.min(window.innerHeight - 24, Math.round(r.top + r.height/2)));
+          const c = document.getElementById('__ff_virtual_cursor');
+          if (c) {{ c.style.opacity = '1'; c.style.transform = `translate3d(${{cx}}px,${{cy}}px,0)`; }}
+          const rp = document.createElement('div');
+          rp.style.cssText = `position:fixed;left:${{cx-12}}px;top:${{cy-12}}px;width:24px;height:24px;border-radius:50%;border:2px solid #38bdf8;background:rgba(56,189,248,0.22);pointer-events:none;z-index:2147483647;animation:__ff_cursor_ripple 0.42s ease-out forwards;`;
+          (document.body || document.documentElement).appendChild(rp);
+          setTimeout(() => rp.remove(), 440);
+        }};
         (document.body || document.documentElement).appendChild(root);
       }}
       const txtEl = document.getElementById('__ff_control_text');

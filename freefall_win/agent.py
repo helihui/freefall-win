@@ -470,6 +470,9 @@ class Agent:
                                  "turn_ms": (t_end - t_turn) * 1000, "elements": len(ob.elements)})
 
             if done_summary is not None:
+                if acted_web:
+                    from .browser import get_browser
+                    get_browser().set_control_indicator(True, f"freefall-win · 已完成：{done_summary[:22]}")
                 if self.s.workflow_memory and mode not in ("dry-run", "guide") and confirmed:
                     memory.record_success(task, last_app, confirmed, done_summary)
                 self.emit("done", {"text": done_summary})
@@ -758,52 +761,58 @@ class Agent:
             return "ok"
         if v == "web_tab":
             snap = br.select_tab(a["query"])
+            br.set_control_indicator(True, f"freefall-win · 已切换至「{(snap.get('title') or a['query'])[:18]}」")
             self._web_state = self._fmt_web(snap, br.tabs())
             self._web_dirty = False
             return "ok"
         if v == "web_open":
+            br.set_control_indicator(True, f"freefall-win · 正在打开 {a['url'][:28]}")
             snap = br.open_url(a["url"])
-            br.set_control_indicator(True, "freefall-win 正在控制...")
+            br.set_control_indicator(True, f"freefall-win · 已打开「{(snap.get('title') or a['url'])[:18]}」")
             self._web_state = self._fmt_web(snap, br.tabs())
             self._web_dirty = False
             return "ok"
         if v == "web_read":
             snap = br.snapshot()
             if snap and snap.get("url"):
-                br.set_control_indicator(True, "freefall-win 正在控制...")
+                br.set_control_indicator(True, f"freefall-win · 正在读取「{(snap.get('title') or '当前页面')[:16]}」")
             self._web_state = self._fmt_web(snap, br.tabs())
             self._web_dirty = False
             if not self._web_state and feedback is not None:
                 feedback.append("No active CDP web page; call web open \"https://...\" first.")
             return "ok"
         if v == "web_click":
-            br.set_control_indicator(True, "freefall-win 正在控制...")
+            br.set_control_indicator(True, f"freefall-win · 正在点击 {a['target'][:16]}")
             res = br.click(a["target"])
             if res == "ok":
                 self._web_dirty = True
             return res
         if v == "web_type":
-            br.set_control_indicator(True, "freefall-win 正在控制...")
+            br.set_control_indicator(True, f"freefall-win · 正在输入「{a['text'][:16]}」")
             res = br.type_text(a["target"], a["text"], submit=a.get("submit", False), replace=(self.s.input_mode == "replace"))
             if res == "ok":
                 self._web_dirty = True
             return res
         if v == "web_scroll":
+            br.set_control_indicator(True, f"freefall-win · 正在滚动页面 ({a.get('direction', 'down')})")
             res = br.scroll(a.get("direction", "down"))
             if res == "ok":
                 self._web_dirty = True
             return res
         if v == "web_wait":
+            br.set_control_indicator(True, f"freefall-win · 正在等待「{a['target'][:16]}」")
             res = br.wait_for(a["target"])
             if res == "ok":
                 self._web_dirty = True
             return res
         if v == "web_key":
+            br.set_control_indicator(True, f"freefall-win · 正在按键 {a['key']}")
             res = br.press_key(a["key"])
             if res == "ok":
                 self._web_dirty = True
             return res
         if v == "web_back":
+            br.set_control_indicator(True, "freefall-win · 正在返回上一页")
             res = br.back()
             if res == "ok":
                 self._web_dirty = True
