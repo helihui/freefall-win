@@ -34,8 +34,8 @@ class Panel(QWidget):
         self.prev_hwnd = 0
         self._drag_pos: QPoint | None = None
         self._moved_by_user = False
-        self.setFixedWidth(460)
-        self.setMaximumHeight(540)
+        self.setFixedWidth(486)
+        self.setMaximumHeight(548)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 14)
@@ -48,6 +48,7 @@ class Panel(QWidget):
         lay.setSpacing(10)
 
         head = QHBoxLayout()
+        head.setSpacing(5)
         self.title = QLabel("Freefall", objectName="Title")
         self.status = QLabel("", objectName="Muted")
         self.status.setMinimumWidth(10)
@@ -75,8 +76,7 @@ class Panel(QWidget):
         close = QPushButton("✕", objectName="Icon", toolTip="收起 (Esc)")
         close.clicked.connect(self.hide)
         head.addWidget(self.title)
-        head.addSpacing(6)
-        head.addWidget(self.status, 1)
+        head.addStretch(1)
         head.addWidget(self.perm_btn)
         head.addWidget(self.live_btn)
         head.addWidget(self.tab_btn)
@@ -86,16 +86,19 @@ class Panel(QWidget):
         lay.addLayout(head)
 
         row = QHBoxLayout()
-        self.ask = QLineEdit(objectName="Ask", placeholderText="让 Freefall 帮你做点什么…")
+        self.ask = QLineEdit(objectName="Ask", placeholderText="说出或输入你的指令…")
         self.ask.returnPressed.connect(self._submit)
         self.mic = QPushButton("🎙", objectName="Icon", toolTip="按住热键说话更方便")
         self.mic.clicked.connect(self.mic_clicked)
         row.addWidget(self.ask, 1)
         row.addWidget(self.mic)
         lay.addLayout(row)
+        meta = QHBoxLayout()
+        meta.setSpacing(8)
         self.hint = QLabel("", objectName="Muted")
-        self.hint.setWordWrap(True)
-        lay.addWidget(self.hint)
+        meta.addWidget(self.status, 1)
+        meta.addWidget(self.hint)
+        lay.addLayout(meta)
 
         # 下一步意图建议胶囊（最多 3 个，点击立刻执行；也可直接打字或语音选择）
         self.sug_box = QWidget()
@@ -198,8 +201,8 @@ class Panel(QWidget):
         self.perm_btn.updateGeometry()
         self.perm_btn.blockSignals(False)
         hk = s.ptt_hotkey.replace("+", "+").title()
-        self.hint.setText(f"按住 {hk} 说话 · {s.bar_hotkey.title()} 打开此框 · Esc 连按两次急停")
-        self.status.setText(f"屏幕 → {s.preset.label}" + (f" · {s.effective_model()}" if s.provider != "demo" else ""))
+        self.hint.setText(f"{hk} 说话 · Esc×2 急停")
+        self.status.setText(f"{s.preset.label}" + (f" · {s.effective_model()}" if s.provider != "demo" else ""))
 
     def _open_tab_menu(self):
         from ..browser import get_browser

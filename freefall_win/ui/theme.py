@@ -23,17 +23,17 @@ STATE_COLORS = {
 
 QSS = """
 * { font-family: "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI"; color: #f4f4f5; }
-#Panel { background: rgba(20,20,27,245); border: 1px solid rgba(255,255,255,30); border-radius: 16px; }
-QLineEdit#Ask { background: rgba(255,255,255,14); border: 1px solid rgba(255,255,255,28); border-radius: 12px;
-                padding: 10px 12px; font-size: 15px; selection-background-color: #7c3aed; }
-QLineEdit#Ask:focus { border: 1px solid #22d3ee; }
+#Panel { background: rgba(18,18,24,244); border: 1px solid rgba(255,255,255,34); border-radius: 18px; }
+QLineEdit#Ask { background: rgba(255,255,255,14); border: 1px solid rgba(255,255,255,26); border-radius: 13px;
+                padding: 10px 14px; font-size: 14.5px; selection-background-color: #7c3aed; }
+QLineEdit#Ask:focus { border: 1px solid #22d3ee; background: rgba(255,255,255,18); }
 QPushButton { background: rgba(255,255,255,16); border: 1px solid rgba(255,255,255,26); border-radius: 9px;
               padding: 6px 12px; font-size: 13px; }
 QPushButton:hover { background: rgba(255,255,255,30); }
 QPushButton#Primary { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #06b6d4, stop:1 #8b5cf6); border: none; font-weight: 600; }
 QPushButton#Danger { background: rgba(239,68,68,200); border: none; font-weight: 600; }
-QPushButton#Icon { background: transparent; border: none; padding: 4px; font-size: 16px; }
-QPushButton#Icon:hover { background: rgba(255,255,255,24); }
+QPushButton#Icon { background: transparent; border: none; border-radius: 14px; min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px; padding: 0px; font-size: 14.5px; color: #d4d4d8; }
+QPushButton#Icon:hover { background: rgba(255,255,255,26); color: #ffffff; }
 QPushButton#Seg { border-radius: 8px; padding: 5px 0px; font-size: 12px; background: transparent; border: none; color: #a1a1aa; }
 QPushButton#Seg:checked { background: rgba(255,255,255,30); color: #ffffff; font-weight: 600; }
 #SegBox { background: rgba(255,255,255,10); border-radius: 10px; }
@@ -54,6 +54,10 @@ QComboBox, QLineEdit, QSpinBox { background: rgba(255,255,255,14); border: 1px s
 QComboBox QAbstractItemView { background: #1f1f28; selection-background-color: #7c3aed; }
 QCheckBox { spacing: 8px; }
 QToolTip { background: #1f1f28; color: #f4f4f5; border: 1px solid #333; }
+QMenu { background: #1b1b24; border: 1px solid rgba(255,255,255,32); border-radius: 10px; padding: 6px; }
+QMenu::item { padding: 6px 14px; border-radius: 6px; font-size: 12.5px; color: #e4e4e7; }
+QMenu::item:selected { background: rgba(56,189,248,45); color: #ffffff; }
+QMenu::separator { height: 1px; background: rgba(255,255,255,18); margin: 4px 8px; }
 """
 
 
