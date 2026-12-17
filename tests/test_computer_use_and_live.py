@@ -311,3 +311,66 @@ def test_browser_tab_selection_and_commands(monkeypatch):
     # 按序号切回第 1 个标签页
     br.select_tab("1")
     assert br._selected_id == "t-1" and br._active_ws() == "ws://1"
+
+
+def test_extension_bridge_and_dual_channel_controller(monkeypatch):
+    import asyncio, json, threading, time
+    from freefall_win.browser import BrowserCDP, BrowserController
+    from freefall_win.browser_bridge import ExtensionBridge
+
+    # 启动独立端口上的桥接服务，并用真实 WebSocket 客户端模拟 Chrome 扩展
+    bridge = ExtensionBridge(port=19325)
+    bridge.ensure_started()
+
+    stop_ev = threading.Event()
+    received = []
+
+    def _mock_ext_client():
+        async def _run():
+            from websockets.asyncio.client import connect
+            async with connect("ws://127.0.0.1:19325") as ws:
+                while not stop_ev.is_set():
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), timeout=0.1)
+                    except asyncio.TimeoutError:
+                        continue
+                    req = json.loads(raw)
+                    received.append(req["method"])
+                    if req["method"] == "tabs":
+                        res = {"tabs": [{"id": "101", "index": 1, "title": "日常 Chrome 页", "url": "https://example.com", "active": True, "source": "ext"}]}
+                    elif req["method"] == "select_tab":
+                        res = {"url": "https://example.com", "title": "日常 Chrome 页", "elements": ['w1 [btn] "登录"'], "text": "hello"}
+                    else:
+                        res = "ok"
+                    await ws.send(json.dumps({"id": req["id"], "result": res}))
+        asyncio.run(_run())
+
+    th = threading.Thread(target=_mock_ext_client, daemon=True)
+    th.start()
+    for _ in range(30):
+        if bridge.is_connected():
+            break
+        time.sleep(0.05)
+    assert bridge.is_connected()
+
+    cdp = BrowserCDP()
+    monkeypatch.setattr(cdp, "_targets", lambda: [{"id": "c-1", "title": "CDP 页", "url": "https://cdp.test", "webSocketDebuggerUrl": "ws://c1"}])
+    monkeypatch.setattr(cdp, "_eval", lambda _e: {"url": "https://cdp.test", "title": "CDP 页", "elements": [], "text": "cdp"})
+    monkeypatch.setattr(cdp._http, "get", lambda _u: None)
+
+    ctrl = BrowserController(cdp=cdp, ext=bridge)
+    all_tabs = ctrl.tabs()
+    assert len(all_tabs) == 2
+    assert all_tabs[0]["source"] == "ext" and all_tabs[1]["source"] == "cdp"
+
+    snap = ctrl.select_tab("ext:101")
+    assert snap["title"] == "日常 Chrome 页"
+    assert ctrl._channel == "ext"
+    assert ctrl.click("w1") == "ok"
+    assert "click" in received
+
+    ctrl.select_tab("cdp:c-1")
+    assert ctrl._channel == "cdp"
+
+    stop_ev.set()
+    th.join(timeout=1.5)

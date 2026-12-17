@@ -92,6 +92,8 @@ class FreefallApp:
             self.overlay.set_state("done", f"Freefall 已就绪 · 按住 {self.s.ptt_hotkey} 说话", hold=2.8)
 
     def _warm(self):
+        from ..browser_bridge import get_bridge
+        get_bridge().ensure_started()
         uia.warmup()
         executor.start_apps()
 

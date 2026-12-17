@@ -165,6 +165,7 @@ class BrowserCDP:
                 "title": t.get("title", ""),
                 "url": t.get("url", ""),
                 "active": t.get("id") == cur,
+                "source": "cdp",
             }
             for i, t in enumerate(targets)
         ]
@@ -288,11 +289,101 @@ class BrowserCDP:
             return "ok"
 
 
-_browser: BrowserCDP | None = None
+class BrowserController:
+    """统一浏览器控制器：自动协同 CDP（直连/托管）与 Chrome/Edge 扩展通道（日常浏览器免 9222 端口）。"""
+
+    def __init__(self, cdp: BrowserCDP | None = None, ext=None):
+        from .browser_bridge import get_bridge
+        self.cdp = cdp or BrowserCDP()
+        self.ext = ext or get_bridge()
+        self._channel: str | None = None  # "cdp" | "ext" | None
+
+    def _pick_channel(self, prefer_launch_cdp: bool = False) -> str | None:
+        if self._channel == "ext" and self.ext.is_connected():
+            return "ext"
+        if self._channel == "cdp" and self.cdp.is_running():
+            return "cdp"
+        if self.cdp.is_running():
+            self._channel = "cdp"
+            return "cdp"
+        if self.ext.is_connected():
+            self._channel = "ext"
+            return "ext"
+        if prefer_launch_cdp:
+            self._channel = "cdp"
+            return "cdp"
+        return None
+
+    def tabs(self) -> list[dict]:
+        ext_tabs = self.ext.tabs() if self.ext.is_connected() else []
+        cdp_tabs = self.cdp.tabs() if self.cdp.is_running() else []
+        merged = ext_tabs + cdp_tabs
+        cur_ch = self._pick_channel(False)
+        for i, t in enumerate(merged, 1):
+            t["index"] = i
+            t["active"] = bool(t.get("active")) and (t.get("source") == cur_ch)
+        return merged
+
+    def select_tab(self, query: str) -> dict:
+        q = (query or "").strip()
+        if q.startswith("ext:"):
+            self._channel = "ext"
+            return self.ext.select_tab(q[4:])
+        if q.startswith("cdp:"):
+            self._channel = "cdp"
+            return self.cdp.select_tab(q[4:])
+        all_tabs = self.tabs()
+        if not all_tabs:
+            raise RuntimeError("未检测到已打开的浏览器标签页（请启动 CDP 浏览器或在日常浏览器启用 Freefall 扩展）")
+        chosen = None
+        idx_str = q.lstrip("tT#")
+        if idx_str.isdigit():
+            idx = int(idx_str) - 1
+            if 0 <= idx < len(all_tabs):
+                chosen = all_tabs[idx]
+        if chosen is None:
+            ql = q.lower()
+            for t in all_tabs:
+                if t.get("id") == q or ql in (t.get("title", "") + " " + t.get("url", "")).lower():
+                    chosen = t
+                    break
+        if chosen is None:
+            raise RuntimeError(f"未找到匹配的标签页: {query}")
+        src = chosen.get("source") or "cdp"
+        self._channel = src
+        target_id = str(chosen.get("id") or q)
+        return self.ext.select_tab(target_id) if src == "ext" else self.cdp.select_tab(target_id)
+
+    def open_url(self, url: str) -> dict:
+        ch = self._pick_channel(prefer_launch_cdp=True)
+        return self.ext.open_url(url) if ch == "ext" else self.cdp.open_url(url)
+
+    def snapshot(self) -> dict:
+        ch = self._pick_channel(False)
+        if ch == "ext":
+            return self.ext.snapshot()
+        if ch == "cdp":
+            return self.cdp.snapshot()
+        return {"url": "", "title": "", "elements": [], "text": ""}
+
+    def click(self, target: str) -> str:
+        ch = self._pick_channel(False)
+        return self.ext.click(target) if ch == "ext" else self.cdp.click(target)
+
+    def type_text(self, target: str, text: str, submit: bool = False, replace: bool = False) -> str:
+        ch = self._pick_channel(False)
+        return self.ext.type_text(target, text, submit=submit, replace=replace) if ch == "ext" else self.cdp.type_text(target, text, submit=submit, replace=replace)
+
+    def back(self) -> str:
+        ch = self._pick_channel(False)
+        return self.ext.back() if ch == "ext" else self.cdp.back()
 
 
-def get_browser() -> BrowserCDP:
+_browser: BrowserController | None = None
+
+
+def get_browser() -> BrowserController:
     global _browser
     if _browser is None:
-        _browser = BrowserCDP()
+        _browser = BrowserController()
     return _browser

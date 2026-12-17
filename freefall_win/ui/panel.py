@@ -207,14 +207,15 @@ class Panel(QWidget):
         tabs = br.tabs()
         menu = QMenu(self)
         if not tabs:
-            act = menu.addAction("未检测到 CDP 浏览器 · 点击启动托管浏览器")
+            act = menu.addAction("未检测到浏览器 · 点击启动托管浏览器（或加载扩展）")
             act.triggered.connect(lambda: self.tab_selected.emit("__launch__"))
         else:
             for t in tabs:
-                title = (t.get("title") or t.get("url") or "未命名标签页")[:38]
+                title = (t.get("title") or t.get("url") or "未命名标签页")[:34]
+                src = "扩展" if t.get("source") == "ext" else "CDP"
                 prefix = "✓ " if t.get("active") else "   "
-                act = menu.addAction(f"{prefix}[{t['index']}] {title}")
-                tid = t.get("id") or str(t["index"])
+                act = menu.addAction(f"{prefix}[{src} #{t['index']}] {title}")
+                tid = f"{t.get('source', 'cdp')}:{t.get('id') or t['index']}"
                 act.triggered.connect(lambda _=False, q=tid: self.tab_selected.emit(q))
         menu.exec(self.tab_btn.mapToGlobal(self.tab_btn.rect().bottomLeft()))
 

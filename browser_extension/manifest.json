@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Freefall for Windows 浏览器控制助手",
+  "version": "1.0.0",
+  "description": "让 Freefall 直接控制你日常使用的 Chrome / Edge 浏览器并自由选择任意标签页，无需开启 --remote-debugging-port。",
+  "permissions": [
+    "tabs",
+    "activeTab",
+    "scripting",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Freefall 浏览器助手",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

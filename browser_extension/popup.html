@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { width: 320px; margin: 0; padding: 14px; background: #0f172a; color: #f1f5f9; font-family: "Microsoft YaHei UI", sans-serif; font-size: 13px; }
+    .hdr { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .title { font-weight: 700; font-size: 15px; color: #38bdf8; }
+    .pill { padding: 2px 8px; border-radius: 10px; font-size: 11px; background: #1e293b; color: #94a3b8; }
+    .pill.ok { background: rgba(6, 182, 212, 0.2); color: #22d3ee; border: 1px solid #06b6d4; }
+    .sub { color: #94a3b8; font-size: 12px; margin-bottom: 8px; }
+    .list { max-height: 220px; overflow-y: auto; border: 1px solid #1e293b; border-radius: 8px; padding: 4px; background: #111827; }
+    .item { padding: 6px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .item:hover { background: #1e293b; }
+    .item.active { background: rgba(37, 99, 235, 0.28); color: #7dd3fc; font-weight: 600; }
+    button { width: 100%; margin-top: 10px; padding: 7px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+    button:hover { background: #3b82f6; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <span class="title">Freefall 浏览器助手</span>
+    <span id="status" class="pill">未连接</span>
+  </div>
+  <div class="sub">点击下方标签页即可锁定给 Freefall 操作：</div>
+  <div id="tabs" class="list">加载中...</div>
+  <button id="reconnect">重新连接 Freefall 桌面端</button>
+  <script src="popup.js"></script>
+</body>
+</html>
