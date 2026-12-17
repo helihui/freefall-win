@@ -19,7 +19,7 @@ from ..voice import Recorder, Speaker, STTError, transcribe
 from . import theme
 from .overlay import Overlay
 from .onboarding_dialog import OnboardingDialog
-from .panel import ConfirmPill, Panel
+from .panel import AskPill, ConfirmPill, Panel
 from .settings_dialog import SettingsDialog
 
 
@@ -32,6 +32,7 @@ class Bridge(QObject):
     kill = Signal()
     escape = Signal()
     confirm_req = Signal(str, str)
+    ask_req = Signal(str, object)
     transcript = Signal(str, str)  # text, error
 
 
@@ -49,9 +50,12 @@ class FreefallApp:
         self.speaker.voice_pref = self.s.tts_voice
         self.panel = Panel(self.s)
         self.pill = ConfirmPill()
-        self.agent = Agent(self.s, self.b.event.emit, self._confirm_blocking)
+        self.ask_pill = AskPill()
+        self.agent = Agent(self.s, self.b.event.emit, self._confirm_blocking, self._ask_blocking)
         self._confirm_ev = threading.Event()
         self._confirm_ok = False
+        self._ask_ev = threading.Event()
+        self._ask_val: str | None = None
         self.ptt_pointer: tuple[int, int] | None = None
         self.ptt_t = 0.0
         self.idle_clear = QTimer(singleShot=True, interval=25000, timeout=self.overlay.clear_inks)
@@ -64,8 +68,10 @@ class FreefallApp:
         self.b.kill.connect(self._kill)
         self.b.escape.connect(self.speaker.stop)
         self.b.confirm_req.connect(self.pill.ask)
+        self.b.ask_req.connect(self.ask_pill.ask_question)
         self.b.transcript.connect(self._on_transcript)
         self.pill.answered.connect(self._confirm_answer)
+        self.ask_pill.answered.connect(self._ask_answer)
         self.panel.submitted.connect(self.submit)
         self.panel.stop_clicked.connect(lambda: self.agent.cancel("已停止"))
         self.panel.mode_changed.connect(self.set_mode)
@@ -313,6 +319,19 @@ class FreefallApp:
     def _confirm_answer(self, ok: bool):
         self._confirm_ok = ok
         self._confirm_ev.set()
+
+    def _ask_blocking(self, question: str, options: list[str]) -> str | None:
+        self._ask_ev.clear()
+        self._ask_val = None
+        self.b.ask_req.emit(question, options)
+        while not self._ask_ev.wait(0.1):
+            if self.agent.stop.is_set():
+                return None
+        return self._ask_val
+
+    def _ask_answer(self, ans):
+        self._ask_val = ans
+        self._ask_ev.set()
 
     # ------------------------------------------------------------ 大脑事件
     def _on_event(self, kind: str, d: dict):

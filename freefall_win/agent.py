@@ -17,10 +17,11 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import capture, instant, intent_fast, memory, uia, win32
+from . import app_notes, capture, instant, intent_fast, memory, uia, win32
 from .commands import ACTING, INK, Command, ParseError, describe, parse
-from .config import Settings, data_dir
+from .config import Settings, data_dir, redact_secrets
 from .executor import Executor, installed_apps
+from .ledger import TaskLedger, is_long_task
 from .prompt import INTENT_PROMPT, build_context, build_intent_context, system_prompt
 from .providers import Demo, Msg, Provider, ProviderError, lines_from, make_provider
 from .safety import SafetyGate
@@ -42,11 +43,16 @@ class Observation:
     t: float = field(default_factory=time.monotonic)
 
 
+AskFn = Callable[[str, list[str]], str | None]
+
+
 class Agent:
-    def __init__(self, settings: Settings, on_event: EventFn, confirm: ConfirmFn | None = None):
+    def __init__(self, settings: Settings, on_event: EventFn, confirm: ConfirmFn | None = None,
+                 ask_fn: AskFn | None = None):
         self.s = settings
         self.emit = on_event
         self.confirm = confirm or (lambda desc, reason: False)
+        self.ask_fn = ask_fn
         self.stop = threading.Event()
         self.executor = Executor(settings.mode, self.stop)
         self.busy = False
@@ -61,6 +67,7 @@ class Agent:
         self._web_state = ""
         self._web_dirty = False
         self._forced_monitor: win32.Monitor | None = None
+        self._ledger: TaskLedger | None = None
         # 未完成指令与排队执行队列：前一条执行中收到新指令 -> 排队快速顺序执行；明确纠偏才打断
         self._queue: list[tuple[str, tuple[int, int] | None]] = []
         self._queue_lock = threading.Lock()
@@ -161,22 +168,32 @@ class Agent:
         ours = hwnd and win32.window_pid(hwnd) == __import__("os").getpid()
         clip = (mon.left, mon.top, mon.width, mon.height)
         priv_pats = [x.strip() for x in (self.s.privacy_apps or "").split(",") if x.strip()]
-        is_priv = bool(hwnd and not ours and priv_pats and win32.is_privacy_window(hwnd, priv_pats))
+        priv_only = (self.s.private_app or "").strip()
+        is_priv = bool(hwnd and not ours and ((priv_pats and win32.is_privacy_window(hwnd, priv_pats)) or (priv_only and not win32.is_private_allowed(hwnd, priv_only))))
         # 全并行：UIA 元素、窗口列表、截屏同步开工，节省 20~50ms 串行开销
         fut_el = self._pool.submit(uia.elements, hwnd, clip) if (self.s.use_elements and hwnd and not ours and not is_priv) else None
         fut_wins = self._pool.submit(win32.list_windows_with_rects, 10)
         t0 = time.perf_counter()
         frame = capture.capture(mon, self.s.image_max)
+        mask_rects = []
         if priv_pats:
-            frame = capture.mask_privacy(frame, win32.privacy_rects(priv_pats))
+            mask_rects.extend(win32.privacy_rects(priv_pats))
+        if priv_only:
+            mask_rects.extend(win32.non_private_rects(priv_only))
+        if mask_rects:
+            frame = capture.mask_privacy(frame, mask_rects)
         els = fut_el.result() if fut_el else []
         uia_ms = (time.perf_counter() - t0) * 1000
         app, title = win32.active_app()
+        if priv_only and hwnd and not ours and not win32.is_private_allowed(hwnd, priv_only):
+            app, title = "(已隐藏非白名单应用)", ""
         if hwnd and not ours and app and app != "Freefall" and title:
             self.emit("window", {"hwnd": hwnd, "title": title})
         mons = win32.monitors()
         wins = []
         for _h, p, t, r in fut_wins.result():
+            if priv_only and priv_only.lower() not in f"{p} {t}".lower():
+                continue
             m_tag = win32.monitor_label(win32.monitor_for_point(r[0] + r[2] // 2, r[1] + r[3] // 2), mons) if len(mons) > 1 else ""
             base = f"{p}: {t}" if p else t
             wins.append(f"{base} [{m_tag}]" if m_tag else base)
@@ -322,7 +339,11 @@ class Agent:
         provider = self._provider()
         space = self.s.effective_space()
         gate = SafetyGate(mode, self.s.confirmations, task, full_access=self.s.full_access)
-        max_turns = min(self.s.max_turns, 10) if mode == "dry-run" else self.s.max_turns
+        long_mode = is_long_task(task)
+        self._ledger = TaskLedger(goal=task) if (long_mode and mode not in ("dry-run", "guide")) else None
+        verify_gate_hits = 0
+        base_turns = max(100, self.s.max_turns) if long_mode else self.s.max_turns
+        max_turns = min(self.s.max_turns, 10) if mode == "dry-run" else base_turns
         confirmed: list[str] = []
         feedback: list[str] = []
         notes: list[str] = []
@@ -355,7 +376,9 @@ class Agent:
                                 feedback=feedback, notes=notes, space=space, mode=mode, history=self.history,
                                 windows=ob.windows, som=use_som, plan=plan_text, web_state=self._web_state,
                                 utterances=utterances, prior_steps=prior_steps, memories=memories if turn == 1 else None,
-                                monitors_info=ob.monitors_info)
+                                monitors_info=ob.monitors_info,
+                                ledger_text=self._ledger.compact() if self._ledger else "",
+                                app_notes=app_notes.get_notes(ob.app))
             feedback = []
             images = [capture.annotate_som(f, ob.elements) if (use_som and ob.elements) else f.jpeg()]
             if zoom is not None:
@@ -371,7 +394,8 @@ class Agent:
             installed_text = "\n".join(f'- {name} | {appid}' for name, appid in installed_apps()[:120]) or "- none"
             sysp = system_prompt(space, elements=bool(el_lines), guide=mode == "guide",
                                  role=self.s.system_role, rules=self.s.action_rules,
-                                 running_apps=running_text, installed_apps=installed_text)
+                                 running_apps=running_text, installed_apps=installed_text,
+                                 long_task=bool(self._ledger is not None or long_mode))
 
             # 生产者：流式读模型输出，逐行入队
             q: queue.Queue = queue.Queue()
@@ -434,7 +458,41 @@ class Agent:
                     confirmed.append(cmd.raw)
                     continue
                 if cmd.verb == "note":
-                    notes.append(cmd.args["text"])
+                    nt = cmd.args["text"]
+                    notes.append(nt)
+                    if nt.startswith("@this ") and ob.app and ob.app != "Freefall":
+                        app_notes.add_note(ob.app, nt[6:])
+                    if self._ledger is not None:
+                        self._ledger.add_note(nt)
+                    continue
+                if cmd.verb == "todo":
+                    if self._ledger is None:
+                        self._ledger = TaskLedger(goal=task)
+                    self._ledger.add_todo(cmd.args["text"])
+                    self.emit("step", {"desc": describe(cmd, {}), "raw": cmd.raw, "status": "ok"})
+                    continue
+                if cmd.verb == "check":
+                    if self._ledger is None:
+                        self._ledger = TaskLedger(goal=task)
+                    self._ledger.check_todo(cmd.args["text"])
+                    self.emit("step", {"desc": describe(cmd, {}), "raw": cmd.raw, "status": "ok"})
+                    continue
+                if cmd.verb == "ask":
+                    q_txt = cmd.args["question"]
+                    opts = cmd.args.get("options") or []
+                    self.emit("state", {"state": "paused", "text": f"等待你的选择：{q_txt[:24]}"})
+                    ans = self.ask_fn(q_txt, opts) if self.ask_fn else None
+                    if stop.is_set() or ans is None:
+                        self.cancel("已取消问答")
+                        return None
+                    if self._ledger is not None:
+                        self._ledger.add_answer(q_txt, ans)
+                    else:
+                        notes.append(f"用户回答 {q_txt}: {ans}")
+                    feedback.append(f"User answered {q_txt!r}: {ans!r}. Proceed accordingly.")
+                    self.emit("step", {"desc": f"你选择/回答了：{ans}", "raw": cmd.raw, "status": "ok"})
+                    self.emit("state", {"state": "working", "text": "继续执行"})
+                    end_turn = True
                     continue
                 if cmd.verb == "next":
                     record["next_items"] = cmd.args.get("items") or []
@@ -470,13 +528,28 @@ class Agent:
                                  "turn_ms": (t_end - t_turn) * 1000, "elements": len(ob.elements)})
 
             if done_summary is not None:
-                if acted_web:
-                    from .browser import get_browser
-                    get_browser().set_control_indicator(True, f"freefall-win · 已完成：{done_summary[:22]}")
-                if self.s.workflow_memory and mode not in ("dry-run", "guide") and confirmed:
-                    memory.record_success(task, last_app, confirmed, done_summary)
-                self.emit("done", {"text": done_summary})
-                return done_summary
+                if self._ledger is not None and mode not in ("dry-run", "guide"):
+                    pending = self._ledger.pending_todos()
+                    if (pending or not self._ledger.verified_done) and verify_gate_hits < 2:
+                        verify_gate_hits += 1
+                        self._ledger.verified_done = True
+                        msg = "Verification Gate: before finishing, re-read the target UI/Web state to confirm all changes persisted"
+                        if pending:
+                            msg += f" and mark remaining todos with `check`: {', '.join(pending)}"
+                        feedback.append(msg)
+                        self.emit("step", {"desc": "完成前验证门：复核最终界面状态与台账…", "raw": "verify", "status": "run"})
+                        done_summary = None
+                if done_summary is not None:
+                    if self._ledger is not None:
+                        self._ledger.verified_done = True
+                        record["checkpoints"] = self._ledger.checkpoint_score()
+                    if acted_web:
+                        from .browser import get_browser
+                        get_browser().set_control_indicator(True, f"freefall-win · 已完成：{done_summary[:22]}")
+                    if self.s.workflow_memory and not self.s.private_app and mode not in ("dry-run", "guide") and confirmed:
+                        memory.record_success(task, last_app, confirmed, done_summary)
+                    self.emit("done", {"text": done_summary})
+                    return done_summary
             if self._web_dirty and mode not in ("dry-run", "guide"):
                 from .browser import get_browser
                 br = get_browser()
@@ -933,8 +1006,11 @@ class Agent:
         return {"kind": "clear"}
 
     def _log(self, name: str, obj: dict) -> None:
+        if self.s.private_app and name == "history.jsonl":
+            return
         try:
+            line = redact_secrets(json.dumps(obj, ensure_ascii=False))
             with open(data_dir() / name, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+                fh.write(line + "\n")
         except Exception:
             pass

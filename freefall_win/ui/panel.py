@@ -429,3 +429,65 @@ class ConfirmPill(QWidget):
         self.timer.stop()
         self.hide()
         self.answered.emit(ok)
+
+
+class AskPill(QWidget):
+    """ask 主动澄清悬浮卡片：展示问题、快捷选项按钮与自由输入。"""
+    answered = Signal(object)  # str | None
+
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        card = QFrame(objectName="Panel")
+        card.setStyleSheet("#Panel { border: 1.5px solid #f59e0b; border-radius: 16px; }")
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(8)
+        self.q_lbl = QLabel(wordWrap=True)
+        self.q_lbl.setStyleSheet("font-size: 13.5px; font-weight: 600; color: #fef3c7;")
+        lay.addWidget(self.q_lbl)
+        self.opt_row = QHBoxLayout()
+        self.opt_row.setSpacing(6)
+        lay.addLayout(self.opt_row)
+        inp_row = QHBoxLayout()
+        self.input = QLineEdit(objectName="Ask", placeholderText="或直接输入你的补充说明，按 Enter 继续…")
+        self.input.returnPressed.connect(lambda: self._done(self.input.text().strip() or None))
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(lambda: self._done(None))
+        inp_row.addWidget(self.input, 1)
+        inp_row.addWidget(cancel)
+        lay.addLayout(inp_row)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        win32.exclude_from_capture(int(self.winId()))
+
+    def ask_question(self, question: str, options: list[str]):
+        self.q_lbl.setText(f"⏸ {question}")
+        self.input.clear()
+        while self.opt_row.count():
+            it = self.opt_row.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        for opt in (options or [])[:4]:
+            b = QPushButton(opt, objectName="Primary")
+            b.clicked.connect(lambda _=False, val=opt: self._done(val))
+            self.opt_row.addWidget(b)
+        self.setMinimumWidth(420)
+        self.adjustSize()
+        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        g = scr.availableGeometry()
+        self.move(g.center().x() - self.width() // 2, g.top() + 44)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.input.setFocus()
+
+    def _done(self, ans: str | None):
+        if not self.isVisible():
+            return
+        self.hide()
+        self.answered.emit(ans)

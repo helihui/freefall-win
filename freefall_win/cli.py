@@ -63,8 +63,8 @@ def _cmd_run(a) -> int:
     return 0
 
 
-def _cmd_doctor(_a) -> int:
-    from . import capture, uia, win32
+def _cmd_doctor(a) -> int:
+    from . import browser_bridge, capture, uia, updater, win32
     from .config import PRESETS, Settings, get_key
     win32.enable_dpi_awareness()
     s = Settings.load()
@@ -95,14 +95,22 @@ def _cmd_doctor(_a) -> int:
             print(f"  {p.label:<22} {'✓' if get_key(pid) else '—'}")
     print(f"  {'Groq (语音)':<22} {'✓' if get_key('groq') else '—'}")
     print(f"当前模型：{s.provider}:{s.effective_model()}  坐标系 {s.effective_space()}  模式 {s.mode}")
-    from .providers import Msg, make_provider
-    try:
-        t0 = time.perf_counter()
-        out = "".join(make_provider(s).stream('Reply with exactly: done "ok"', [Msg("user", "ping")], threading.Event()))
-        print(f"模型连通：✓ {(time.perf_counter() - t0) * 1000:.0f}ms → {out.strip()[:60]}")
-    except Exception as e:  # noqa: BLE001
-        ok = False
-        print(f"模型连通：✕ {e}")
+    print(f"语音识别：{s.stt} ({s.stt_model or '默认'})  Private 白名单：{s.private_app or '关闭'}")
+    print(f"浏览器扩展桥接端口：127.0.0.1:{browser_bridge.EXT_PORT}")
+    if getattr(a, "ping", False):
+        from .providers import Msg, make_provider
+        try:
+            t0 = time.perf_counter()
+            out = "".join(make_provider(s).stream('Reply with exactly: done "ok"', [Msg("user", "ping")], threading.Event()))
+            print(f"模型连通：✓ {(time.perf_counter() - t0) * 1000:.0f}ms → {out.strip()[:60]}")
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            print(f"模型连通：✕ {e}")
+        up = updater.check_for_updates(timeout=2.5)
+        if up:
+            print(f"发现新版本：{up['latest']}（当前 {up['current']}）→ {up['url']}")
+    else:
+        print("提示：运行 `freefall doctor --ping` 可实测模型连通与检查更新。")
     return 0 if ok else 1
 
 
@@ -133,7 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--provider")
     r.add_argument("--model")
     r.add_argument("-y", "--yes", action="store_true")
-    sub.add_parser("doctor", help="自检")
+    d = sub.add_parser("doctor", help="自检")
+    d.add_argument("--ping", action="store_true", help="实测模型连通性并检查版本更新")
     e = sub.add_parser("elements", help="列出前台窗口无障碍元素")
     e.add_argument("delay", nargs="?", type=float, default=3.0)
     m = sub.add_parser("mcp", help="启动 MCP 服务器（stdio）")

@@ -104,6 +104,7 @@ class Settings:
     grounder_model: str = ""        # 独立 Grounding 模型名（如 UI-TARS-1.5-7B / qwen2.5vl:7b / gemini-3.5-flash-lite）
     grounder_refine: bool = True    # 启用局部 2x 高清放大二次精修坐标
     privacy_apps: str = "1password,keepass,bitwarden"  # 隐私遮罩应用（逗号分隔，截屏前自动涂黑）
+    private_app: str = ""           # 单应用 Private 白名单（非空时仅允许查看与操作该应用，不写历史且拒绝跨应用 MCP）
     user_takeover: bool = True      # 驾驶/演练模式下，你一动鼠标键盘就停
     live_backend: str = "vad"       # vad | gemini-live | openai-realtime
     live_model: str = ""            # 留空用默认（gemini-4-live / gpt-realtime-2.1）
@@ -261,3 +262,13 @@ def mask_key(key: str) -> str:
     if len(key) <= 10:
         return f"{key[:2]}…（{len(key)} 位）"
     return f"{key[:4]}…{key[-4:]}（{len(key)} 位）"
+
+
+def redact_secrets(text: str) -> str:
+    """日志脱敏：掩码 sk-/gho_/AIza/Bearer/api_key= 等密钥形态，防止凭据落盘泄露。"""
+    import re
+    s = str(text or "")
+    s = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9\-_.~+/=]{12,}", r"\1***", s)
+    s = re.sub(r"\b(sk-|gho_|ghp_|AIza|xox[baprs]-)[A-Za-z0-9\-_]{10,}", r"\1***", s)
+    s = re.sub(r"(?i)(api[_-]?key\s*[:=]\s*[\"']?)[^\s\"',;}{]{8,}", r"\1***", s)
+    return s

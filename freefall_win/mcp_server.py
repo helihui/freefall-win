@@ -72,14 +72,28 @@ TOOLS = [
 ]
 
 
+def _win32_confirm(desc: str, reason: str) -> bool:
+    """MCP 模式下弹出系统级置顶确认框，确保高风险动作不被静默绕过。"""
+    try:
+        import ctypes
+        MB_YESNO, MB_ICONWARNING, MB_TOPMOST = 0x04, 0x30, 0x40000
+        IDYES = 6
+        msg = f"MCP 请求执行高风险操作：\n\n{desc}\n原因：{reason}\n\n是否允许执行？"
+        res = ctypes.windll.user32.MessageBoxW(0, msg, "Freefall MCP 安全确认", MB_YESNO | MB_ICONWARNING | MB_TOPMOST)
+        return res == IDYES
+    except Exception:
+        return False
+
+
 class MCPServer:
-    def __init__(self, *, live: bool = False):
+    def __init__(self, *, live: bool = False, confirm=None):
         self.s = Settings.load()
         self.s.mode = "drive" if live else "dry-run"
         self.live = live
         self.events: list[tuple[str, dict]] = []
         self.done_ev = threading.Event()
-        self.agent = Agent(self.s, self._on_event, lambda desc, reason: False)
+        self.confirm = confirm or _win32_confirm
+        self.agent = Agent(self.s, self._on_event, self.confirm)
 
     def _on_event(self, kind: str, data: dict):
         self.events.append((kind, data))
@@ -109,9 +123,14 @@ class MCPServer:
     def _call(self, mid, name: str, args: dict) -> dict:
         try:
             if name == "freefall_windows":
-                wins = [{"hwnd": h, "process": p, "title": t} for h, p, t in win32.list_windows(30)]
+                priv = (self.s.private_app or "").strip().lower()
+                wins = [{"hwnd": h, "process": p, "title": t} for h, p, t in win32.list_windows(30) if not priv or priv in f"{p} {t}".lower()]
                 return self._ok(mid, {"content": [{"type": "text", "text": json.dumps(wins, ensure_ascii=False, indent=2)}]})
             if name == "freefall_web":
+                if (self.s.private_app or "").strip():
+                    priv = self.s.private_app.strip().lower()
+                    if not any(b in priv for b in ("chrome", "edge", "firefox", "browser")):
+                        return self._ok(mid, {"isError": True, "content": [{"type": "text", "text": f"Private mode active: only {self.s.private_app} allowed"}]})
                 from .browser import get_browser
                 op = args.get("op", "read")
                 br = get_browser()
@@ -148,10 +167,20 @@ class MCPServer:
                     {"type": "image", "data": base64.b64encode(jpg).decode("ascii"), "mimeType": "image/jpeg"},
                 ]})
             if name == "freefall_act":
+                priv = (self.s.private_app or "").strip()
+                if priv:
+                    fg = win32.foreground_window()
+                    if fg and not win32.is_private_allowed(fg, priv):
+                        return self._ok(mid, {"isError": True, "content": [{"type": "text", "text": f"Private mode active: foreground app not in whitelist ({priv})"}]})
                 lines = [str(x) for x in (args.get("lines") or [])]
                 res = self.agent.run_lines(lines, task="mcp")
                 return self._ok(mid, {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False, indent=2)}]})
             if name == "freefall_run_task":
+                priv = (self.s.private_app or "").strip()
+                if priv:
+                    fg = win32.foreground_window()
+                    if fg and not win32.is_private_allowed(fg, priv):
+                        return self._ok(mid, {"isError": True, "content": [{"type": "text", "text": f"Private mode active: foreground app not in whitelist ({priv})"}]})
                 text = str(args.get("text", "")).strip()
                 if not text:
                     return self._ok(mid, {"isError": True, "content": [{"type": "text", "text": "text is required"}]})

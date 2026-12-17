@@ -98,13 +98,23 @@ point #N "label"          (point at element #N; exact, use it whenever the eleme
 """
 
 
+_LONG_TASK_NOTE = """
+Long-task mode (Task Ledger + Verification Gate + Ask):
+todo "step"               (register a sub-task into Task Ledger)
+check "#1 or keyword"     (mark a sub-task verified & done after checking real UI/Web state)
+note "key=val @source"    (record verified cross-source facts or "约束: ...")
+ask "question|opt1|opt2"  (pause and ask user when a choice/detail is ambiguous)
+- Before calling done, verify the real target state (UIA/Web read) against every todo/constraint in Task Ledger."""
+
+
 def system_prompt(space: str = "pixels", *, elements: bool = False, guide: bool = False,
-                  role: str = "", rules: str = "", running_apps: str = "", installed_apps: str = "") -> str:
+                  role: str = "", rules: str = "", running_apps: str = "", installed_apps: str = "",
+                  long_task: bool = False) -> str:
     coords = GRID_NOTE if space == "norm1000" else PIXEL_NOTE
     if guide:
         prompt = _GUIDE.format(coords=coords) + (_GUIDE_ELEMENTS if elements else "")
     else:
-        prompt = _ACT.format(coords=coords) + (_ELEMENTS if elements else "") + _WEB
+        prompt = _ACT.format(coords=coords) + (_ELEMENTS if elements else "") + _WEB + (_LONG_TASK_NOTE if long_task else "")
     additions = [text.strip() for text in (role, rules) if text and text.strip()]
     if running_apps or installed_apps:
         additions.append("Current running desktop apps:\n" + (running_apps or "- none") +
@@ -146,7 +156,8 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
                   feedback: list[str], notes: list[str], space: str, mode: str, history: list[str],
                   windows: list[str] | None = None, som: bool = False, plan: str = "", web_state: str = "",
                   utterances: list[str] | None = None, prior_steps: list[str] | None = None,
-                  memories: list[str] | None = None, monitors_info: str = "") -> str:
+                  memories: list[str] | None = None, monitors_info: str = "",
+                  ledger_text: str = "", app_notes: list[str] | None = None) -> str:
     grid = space == "norm1000"
     lines = [f"{'User asks' if mode == 'guide' else 'Task'}: {task}"]
     if utterances and len(utterances) > 1:
@@ -154,6 +165,10 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
                      + "\n".join(f"  {i+1}. {u}" for i, u in enumerate(utterances)))
         if prior_steps:
             lines.append("Already executed from the previous utterance (do not repeat unless needed): " + "; ".join(prior_steps[-8:]))
+    if ledger_text:
+        lines.append("Task Ledger (authoritative state):\n" + ledger_text)
+    if app_notes:
+        lines.append("App notes (for current app only): " + " | ".join(app_notes[:5]))
     if memories:
         lines.append("Learned workflows from previous successful runs (reuse if applicable):\n" + "\n".join(memories))
     if plan:

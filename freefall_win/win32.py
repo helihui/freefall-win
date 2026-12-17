@@ -346,6 +346,33 @@ def is_privacy_window(hwnd: int, patterns: list[str]) -> bool:
     return any(p in hay for p in pats)
 
 
+def is_private_allowed(hwnd: int, allow_pattern: str) -> bool:
+    """单应用 Private 白名单：非空时仅允许命中白名单的应用（或 Freefall 自身）。"""
+    pat = (allow_pattern or "").strip().lower()
+    if not pat or not hwnd:
+        return True
+    pid = window_pid(hwnd)
+    if pid == os.getpid():
+        return True
+    hay = f"{process_name(pid)} {window_title(hwnd)}".lower()
+    return pat in hay
+
+
+def non_private_rects(allow_pattern: str) -> list[tuple[int, int, int, int]]:
+    """找出所有未命中单应用白名单的可见窗口矩形，用于在 Private 模式下整窗遮罩涂黑。"""
+    pat = (allow_pattern or "").strip().lower()
+    if not pat:
+        return []
+    rects = []
+    for hwnd, proc, title, r in list_windows_with_rects(40):
+        if user32.IsIconic(hwnd):
+            continue
+        hay = f"{proc} {title}".lower()
+        if pat not in hay:
+            rects.append(r)
+    return rects
+
+
 def set_autostart(enabled: bool, command: str = "") -> bool:
     """设置/取消 Windows 开机自启（写入当前用户 Run 注册表，无需管理员权限）。"""
     try:

@@ -240,8 +240,13 @@ def parse(line: str) -> Command | None:
     elif verb in ("inspect", "zoom", "highlight"):
         verb = "highlight" if verb == "highlight" else "inspect"
         a["x"], a["y"], a["w"], a["h"] = _nums(rest, 4)
-    elif verb in ("say", "note", "done"):
+    elif verb in ("say", "note", "done", "todo", "check"):
         a["text"] = _text(rest) if rest else ""
+    elif verb == "ask":
+        raw_q = _text(rest) if rest else ""
+        parts = [x.strip() for x in re.split(r"[|｜]", raw_q) if x.strip()]
+        a["question"] = parts[0] if parts else "请确认下一步如何处理？"
+        a["options"] = parts[1:5]
     elif verb == "next":
         raw_items = _text(rest) if rest else ""
         a["items"] = [x.strip() for x in re.split(r"[|｜/]", raw_items) if x.strip()][:3]
@@ -334,6 +339,12 @@ def describe(cmd: Command, elements: dict | None = None) -> str:
         return f"[网页] 等待出现「{a['target']}」"
     if v == "web_key":
         return f"[网页] 按键 {a['key']}"
+    if v == "todo":
+        return f"登记待办：{a['text']}"
+    if v == "check":
+        return f"完成待办：{a['text']}"
+    if v == "ask":
+        return f"向用户确认：{a['question']}"
     if v == "wait":
         return f"等待 {a['ms']}ms"
     if v == "hold":
