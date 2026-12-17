@@ -59,8 +59,11 @@ web open "https://..."             (open URL in Chrome/Edge via CDP and read pag
 web click w3 | web click "Search"  (click a web element by wN id or visible text)
 web type w2 "query" [submit]       (type into a web input by wN id; add submit to press Enter/submit)
 web read                           (refresh current web page text and w1..wN elements)
-web tabs                           (list all open browser tabs via CDP)
+web tabs                           (list all open browser tabs via CDP or extension)
 web tab "title/url/index"          (activate & lock a specific browser tab, e.g. web tab "2" or web tab "百度")
+web scroll [down|up|top|bottom]    (instant page scroll inside browser)
+web wait "text or element"         (wait until text/element appears via MutationObserver)
+web key "Enter|Escape|Tab"         (send keyboard event to focused web element)
 web back                           (navigate back)
 - Routing priority (Slipwing workflow):
   1. If a matching local desktop app is already open or installed (e.g. ChatGPT/Codex, WeChat, Notepad, VS Code), prefer the desktop channel (focus_window / open + #N UIA elements).

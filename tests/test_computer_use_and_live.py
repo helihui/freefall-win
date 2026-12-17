@@ -401,3 +401,14 @@ def test_dual_monitor_detection_and_control_indicator(monkeypatch):
     assert "__ff_control_overlay" in js_on and "freefall-win 正在控制..." in js_on
     js_off = _js_control_overlay(False, "")
     assert "el.remove()" in js_off
+
+
+def test_fast_web_primitives_and_dirty_batch():
+    from freefall_win.commands import parse
+
+    c_scroll = parse("web scroll down")
+    assert c_scroll.verb == "web_scroll" and c_scroll.args["direction"] == "down"
+    c_wait = parse('web wait "生成完成"')
+    assert c_wait.verb == "web_wait" and c_wait.args["target"] == "生成完成"
+    c_key = parse('web key "Enter"')
+    assert c_key.verb == "web_key" and c_key.args["key"] == "Enter"

@@ -134,6 +134,15 @@ class ExtensionBridge:
     def back(self) -> str:
         return str(self.call("back", timeout=6.0) or "ok")
 
+    def scroll(self, direction: str = "down", amount: int = 0) -> str:
+        return str(self.call("scroll", {"direction": direction, "amount": amount}, timeout=5.0) or "ok")
+
+    def wait_for(self, target: str, timeout_ms: int = 5000) -> str:
+        return str(self.call("wait_for", {"target": target, "timeoutMs": timeout_ms}, timeout=max(3.0, timeout_ms / 1000.0 + 1.0)) or "ok")
+
+    def press_key(self, key: str = "Enter") -> str:
+        return str(self.call("press_key", {"key": key}, timeout=4.0) or "ok")
+
     def set_control_indicator(self, active: bool, label: str = "freefall-win 正在控制...") -> None:
         if not self.is_connected():
             return

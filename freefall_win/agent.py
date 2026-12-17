@@ -59,6 +59,7 @@ class Agent:
         self._thread: threading.Thread | None = None
         self.provider = None
         self._web_state = ""
+        self._web_dirty = False
         self._forced_monitor: win32.Monitor | None = None
         # 未完成指令与排队执行队列：前一条执行中收到新指令 -> 排队快速顺序执行；明确纠偏才打断
         self._queue: list[tuple[str, tuple[int, int] | None]] = []
@@ -396,6 +397,9 @@ class Agent:
             n_cmds = 0
             end_turn = False
             exec_ms = 0.0
+            acted_web = False
+            acted_desktop = False
+            self._web_dirty = False
             while True:
                 try:
                     kind, val = q.get(timeout=0.1)
@@ -436,6 +440,10 @@ class Agent:
                     record["next_items"] = cmd.args.get("items") or []
                     continue
                 t_ex = time.perf_counter()
+                if cmd.verb.startswith("web_"):
+                    acted_web = True
+                elif cmd.verb not in ("say", "wait"):
+                    acted_desktop = True
                 res = self._execute(cmd, ob, space, gate, confirmed, feedback, record)
                 exec_ms += (time.perf_counter() - t_ex) * 1000
                 if res in ("denied", "stale", "error"):
@@ -466,6 +474,11 @@ class Agent:
                     memory.record_success(task, last_app, confirmed, done_summary)
                 self.emit("done", {"text": done_summary})
                 return done_summary
+            if self._web_dirty and mode not in ("dry-run", "guide"):
+                from .browser import get_browser
+                br = get_browser()
+                self._web_state = self._fmt_web(br.snapshot(), br.tabs())
+                self._web_dirty = False
             if mode == "guide" and zoom is None:
                 self.emit("done", {"text": "已讲解"})
                 return "已讲解"
@@ -476,7 +489,7 @@ class Agent:
                     raise ProviderError("模型没有给出可执行的命令")
             else:
                 empty_turns = 0
-            if mode not in ("dry-run", "guide"):
+            if mode not in ("dry-run", "guide") and not (acted_web and not acted_desktop):
                 self.emit("state", {"state": "working", "text": "等待画面稳定"})
                 capture.wait_settled(win32.working_monitor(), stop=self.stop)
         self.emit("error", {"text": f"达到最大步数 {max_turns}，已停止"})
@@ -746,17 +759,20 @@ class Agent:
         if v == "web_tab":
             snap = br.select_tab(a["query"])
             self._web_state = self._fmt_web(snap, br.tabs())
+            self._web_dirty = False
             return "ok"
         if v == "web_open":
             snap = br.open_url(a["url"])
             br.set_control_indicator(True, "freefall-win 正在控制...")
             self._web_state = self._fmt_web(snap, br.tabs())
+            self._web_dirty = False
             return "ok"
         if v == "web_read":
             snap = br.snapshot()
             if snap and snap.get("url"):
                 br.set_control_indicator(True, "freefall-win 正在控制...")
             self._web_state = self._fmt_web(snap, br.tabs())
+            self._web_dirty = False
             if not self._web_state and feedback is not None:
                 feedback.append("No active CDP web page; call web open \"https://...\" first.")
             return "ok"
@@ -764,18 +780,33 @@ class Agent:
             br.set_control_indicator(True, "freefall-win 正在控制...")
             res = br.click(a["target"])
             if res == "ok":
-                self._web_state = self._fmt_web(br.snapshot(), br.tabs())
+                self._web_dirty = True
             return res
         if v == "web_type":
             br.set_control_indicator(True, "freefall-win 正在控制...")
             res = br.type_text(a["target"], a["text"], submit=a.get("submit", False), replace=(self.s.input_mode == "replace"))
             if res == "ok":
-                self._web_state = self._fmt_web(br.snapshot(), br.tabs())
+                self._web_dirty = True
+            return res
+        if v == "web_scroll":
+            res = br.scroll(a.get("direction", "down"))
+            if res == "ok":
+                self._web_dirty = True
+            return res
+        if v == "web_wait":
+            res = br.wait_for(a["target"])
+            if res == "ok":
+                self._web_dirty = True
+            return res
+        if v == "web_key":
+            res = br.press_key(a["key"])
+            if res == "ok":
+                self._web_dirty = True
             return res
         if v == "web_back":
             res = br.back()
             if res == "ok":
-                self._web_state = self._fmt_web(br.snapshot(), br.tabs())
+                self._web_dirty = True
             return res
         return f"error: unsupported {v}"
 

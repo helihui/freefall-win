@@ -73,6 +73,10 @@ class BrowserCDP:
         self._lock = threading.Lock()
         self._http = httpx.Client(timeout=5.0, trust_env=False)
         self._selected_id: str | None = None
+        self._ws_loop: asyncio.AbstractEventLoop | None = None
+        self._ws_thread: threading.Thread | None = None
+        self._ws_pool: dict[str, object] = {}
+        self._cdp_seq = 0
 
     def _targets(self) -> list[dict]:
         try:
@@ -130,23 +134,56 @@ class BrowserCDP:
     def _active_ws(self) -> str:
         return self._active_target()["webSocketDebuggerUrl"]
 
+    def _ensure_ws_loop(self) -> asyncio.AbstractEventLoop:
+        if self._ws_loop is None:
+            ready = threading.Event()
+
+            def _run():
+                lp = asyncio.new_event_loop()
+                asyncio.set_event_loop(lp)
+                self._ws_loop = lp
+                ready.set()
+                lp.run_forever()
+
+            self._ws_thread = threading.Thread(target=_run, daemon=True, name="cdp-ws")
+            self._ws_thread.start()
+            ready.wait(2.0)
+        return self._ws_loop
+
     def _send_cdp(self, method: str, params: dict | None = None) -> dict:
         ws_url = self._active_ws()
+        loop = self._ensure_ws_loop()
+        self._cdp_seq += 1
+        cid = self._cdp_seq
 
         async def _call():
             from websockets.asyncio.client import connect
-            async with connect(ws_url, max_size=16 << 20, open_timeout=5) as ws:
-                await ws.send(json.dumps({"id": 1, "method": method, "params": params or {}}))
-                for _ in range(50):
-                    raw = await asyncio.wait_for(ws.recv(), timeout=8)
-                    msg = json.loads(raw)
-                    if msg.get("id") == 1:
-                        if "error" in msg:
-                            raise RuntimeError(str(msg["error"]))
-                        return msg.get("result") or {}
-                raise TimeoutError("CDP timeout")
+            for attempt in range(2):
+                ws = self._ws_pool.get(ws_url)
+                if ws is None or getattr(ws, "state", None) is None or str(getattr(ws, "state", "")).endswith("CLOSED"):
+                    ws = await connect(ws_url, max_size=16 << 20, open_timeout=3)
+                    self._ws_pool[ws_url] = ws
+                try:
+                    await ws.send(json.dumps({"id": cid, "method": method, "params": params or {}}))
+                    for _ in range(80):
+                        raw = await asyncio.wait_for(ws.recv(), timeout=8)
+                        msg = json.loads(raw)
+                        if msg.get("id") == cid:
+                            if "error" in msg:
+                                raise RuntimeError(str(msg["error"]))
+                            return msg.get("result") or {}
+                    raise TimeoutError("CDP timeout")
+                except Exception:
+                    self._ws_pool.pop(ws_url, None)
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
+                    if attempt == 1:
+                        raise
+            raise TimeoutError("CDP timeout")
 
-        return asyncio.run(_call())
+        return asyncio.run_coroutine_threadsafe(_call(), loop).result(timeout=12.0)
 
     def _eval(self, expr: str):
         res = self._send_cdp("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True})
@@ -217,7 +254,13 @@ class BrowserCDP:
             if not self.ensure_running(url):
                 raise RuntimeError("未找到本机 Chrome 或 Edge 浏览器")
             self._send_cdp("Page.navigate", {"url": url})
-            time.sleep(0.9)
+            for _ in range(40):
+                time.sleep(0.06)
+                try:
+                    if self._eval("document.readyState") in ("interactive", "complete"):
+                        break
+                except Exception:
+                    pass
             return self._eval(_JS_SNAPSHOT) or {"url": url, "title": "", "elements": [], "text": ""}
 
     def snapshot(self) -> dict:
@@ -245,7 +288,7 @@ class BrowserCDP:
             res = self._eval(js)
             if res != "ok":
                 return f"error: 网页中找不到元素「{target}」"
-            time.sleep(0.3)
+            time.sleep(0.05)
             return "ok"
 
     def type_text(self, target: str, text: str, submit: bool = False, replace: bool = False) -> str:
@@ -289,13 +332,48 @@ class BrowserCDP:
             res = self._eval(js)
             if res != "ok":
                 return f"error: 网页中找不到输入框「{target}」"
-            time.sleep(0.2)
+            time.sleep(0.04)
             return "ok"
 
     def back(self) -> str:
         with self._lock:
             self._eval("history.back()")
-            time.sleep(0.4)
+            time.sleep(0.08)
+            return "ok"
+
+    def scroll(self, direction: str = "down", amount: int = 0) -> str:
+        d = json.dumps((direction or "down").lower())
+        px = int(amount or 0)
+        with self._lock:
+            self._eval(f"""(() => {{
+              const d = {d}, px = {px} || Math.round(window.innerHeight * 0.72);
+              if (d === 'top') window.scrollTo({{top:0, behavior:'instant'}});
+              else if (d === 'bottom') window.scrollTo({{top:document.documentElement.scrollHeight, behavior:'instant'}});
+              else if (d === 'up') window.scrollBy({{top:-px, behavior:'instant'}});
+              else window.scrollBy({{top:px, behavior:'instant'}});
+            }})()""")
+            return "ok"
+
+    def wait_for(self, target: str, timeout_ms: int = 5000) -> str:
+        q = json.dumps((target or "").lower())
+        deadline = time.monotonic() + max(0.2, timeout_ms / 1000.0)
+        with self._lock:
+            while time.monotonic() < deadline:
+                found = self._eval(f"(() => (document.body ? document.body.innerText : '').toLowerCase().includes({q}))()")
+                if found:
+                    return "ok"
+                time.sleep(0.08)
+            return "timeout"
+
+    def press_key(self, key: str = "Enter") -> str:
+        k = json.dumps(key or "Enter")
+        with self._lock:
+            self._eval(f"""(() => {{
+              const el = document.activeElement || document.body;
+              if (!el) return;
+              el.dispatchEvent(new KeyboardEvent('keydown', {{key:{k}, code:{k}, bubbles:true, cancelable:true}}));
+              el.dispatchEvent(new KeyboardEvent('keyup', {{key:{k}, code:{k}, bubbles:true}}));
+            }})()""")
             return "ok"
 
     def set_control_indicator(self, active: bool, label: str = "freefall-win 正在控制...") -> None:
@@ -396,6 +474,18 @@ class BrowserController:
     def back(self) -> str:
         ch = self._pick_channel(False)
         return self.ext.back() if ch == "ext" else self.cdp.back()
+
+    def scroll(self, direction: str = "down", amount: int = 0) -> str:
+        ch = self._pick_channel(False)
+        return self.ext.scroll(direction, amount) if ch == "ext" else self.cdp.scroll(direction, amount)
+
+    def wait_for(self, target: str, timeout_ms: int = 5000) -> str:
+        ch = self._pick_channel(False)
+        return self.ext.wait_for(target, timeout_ms) if ch == "ext" else self.cdp.wait_for(target, timeout_ms)
+
+    def press_key(self, key: str = "Enter") -> str:
+        ch = self._pick_channel(False)
+        return self.ext.press_key(key) if ch == "ext" else self.cdp.press_key(key)
 
     def set_control_indicator(self, active: bool, label: str = "freefall-win 正在控制...") -> None:
         ch = self._pick_channel(False)
