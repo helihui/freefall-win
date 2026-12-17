@@ -100,11 +100,23 @@ point #N "label"          (point at element #N; exact, use it whenever the eleme
 
 _LONG_TASK_NOTE = """
 Long-task mode (Task Ledger + Verification Gate + Ask):
-todo "step"               (register a sub-task into Task Ledger)
-check "#1 or keyword"     (mark a sub-task verified & done after checking real UI/Web state)
-note "key=val @source"    (record verified cross-source facts or "约束: ...")
-ask "question|opt1|opt2"  (pause and ask user when a choice/detail is ambiguous)
-- Before calling done, verify the real target state (UIA/Web read) against every todo/constraint in Task Ledger."""
+goal "one-line goal"
+constraint "hard rule"
+item add "sub-task" [expect "file:path|ui:\\"name\\"=\\"val\\"|web:\\"text\\""]
+item doing N | item done N "evidence" | item block N "reason" | item fail N "reason"
+fact "key" "value" "source" [auth]
+ask "question|opt1|opt2"   (pause & ask user; 0-4 options, omit options for free text)
+- First turn: emit goal, constraints (if any), and item add lines for the whole task BEFORE acting.
+- Keep the ledger current: item doing/done/block as you go; record key facts with source via fact. When sources disagree, record both and mark the authoritative one with auth.
+- The ledger is the source of truth. If your memory of earlier turns conflicts with it, trust the ledger.
+- Must ask when: conflicting sources have no authoritative winner; essential info is missing; irreversible step with uncertain consequence. Never ask what is already answered in the ledger or visible on screen.
+- Before any irreversible step (submit/send/pay/delete), re-check the ledger and re-read sources if they can change. Do not emit done until every item is done or explicitly failed/blocked."""
+
+VERIFY_GATE_PROMPT = """You are in the Verification Gate turn. Do NOT trust your memory of execution — inspect ONLY the current screenshot, UI elements, Web DOM state, and Task Ledger.
+Reply ONLY with verdict lines (and optionally ask / item commands; desktop/web action commands are forbidden):
+verdict N pass "evidence seen on screen"
+verdict N fail "exact discrepancy or missing proof"
+If an item has no visible evidence of completion, mark it fail."""
 
 
 def system_prompt(space: str = "pixels", *, elements: bool = False, guide: bool = False,
@@ -193,7 +205,7 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
         lines.extend(elements)
     if held:
         lines.append("Held: " + "+".join(held))
-    lines.append("Executed so far: " + ("; ".join(confirmed[-14:]) if confirmed else "none"))
+    lines.append("Executed so far: " + ("; ".join(confirmed[-8 if ledger_text else -14:]) if confirmed else "none"))
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
     if mode == "guide":

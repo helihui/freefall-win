@@ -80,6 +80,24 @@ def record_success(task: str, app: str, steps: list[str], summary: str = "") -> 
     save_all(rows)
 
 
+def record_long_template(task: str, app: str, items: list[str], summary: str = "") -> None:
+    """长任务（>10 步）仅沉淀 item 结构骨架作为流程模板，不记具体易变值。"""
+    clean_items = [f'item add "{x[:60]}"' for x in items if x][:12]
+    if not task.strip() or not clean_items:
+        return
+    rows = load_all()
+    rows = [r for r in rows if _similarity(r.get("task", ""), task) < 0.85]
+    rows.append({
+        "t": round(time.time(), 1),
+        "task": task.strip()[:120],
+        "app": app or "",
+        "steps": clean_items,
+        "summary": (summary or "")[:100],
+        "template": True,
+    })
+    save_all(rows)
+
+
 def recall(task: str, limit: int = 2, min_score: float = 0.35) -> list[str]:
     """检索与当前任务最相似的历史成功操作路径，返回可直接注入 prompt 的文本行。"""
     rows = load_all()

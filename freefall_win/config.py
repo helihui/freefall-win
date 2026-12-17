@@ -94,6 +94,11 @@ class Settings:
     full_access: bool = False       # 允许完全访问：跳过所有高风险确认和命令拦截（请仅对可信任务开启）
     input_mode: str = "append"      # append(输入框有内容时默认追加) | replace(清空后放入内容)
     max_turns: int = 25
+    long_task_mode: str = "auto"    # auto | always | never
+    max_turns_long: int = 120       # 长任务轮次上限
+    verify_done: bool = True        # 长任务 done 前是否过独立验证门
+    ask_enabled: bool = True        # 是否允许模型向用户提问（关闭则退回 say+blocked）
+    task_budget_minutes: int = 30   # 长任务墙钟预算（分钟），超限暂停并汇报部分进度
     image_max: int = 896
     use_elements: bool = True
     som_overlay: bool = True        # Set-of-Mark：在发给模型的截图副本上画 #N 编号，大幅提升点击准确率

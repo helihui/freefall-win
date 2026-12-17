@@ -27,9 +27,10 @@ def test_ledger_and_dual_tier_routing():
     lg.add_note("约束: 金额保留两位小数")
     lg.add_note("交通费=128.00 @报销单")
     assert lg.check_todo(str(id1)) is True
-    assert lg.checkpoint_score() == {"passed": 1, "total": 2, "score": 0.5}
+    sc = lg.checkpoint_score()
+    assert sc["passed"] == 1 and sc["total"] == 2 and sc["score"] == 0.5
     txt = lg.compact()
-    assert "报销填表" in txt and "128.00 (@报销单)" in txt and f"#{id2}" in txt
+    assert "报销填表" in txt and "128.00 (报销单)" in txt and f"{id2}. 填餐饮费" in txt
 
 
 def test_parse_todo_check_ask():
@@ -42,13 +43,18 @@ def test_parse_todo_check_ask():
     assert c3.args["options"] == ["CSV", "Excel"]
 
 
-def test_long_task_verification_gate_and_ask(monkeypatch):
+def test_long_task_verification_gate_and_ask(monkeypatch, tmp_path):
+    from freefall_win import ledger as _lg
     from freefall_win.agent import Agent
 
+    monkeypatch.setattr(_lg, "tasks_dir", lambda: tmp_path)
+
     turns = [
-        'todo "确认格式"\nask "用哪种格式导出|CSV|Excel"',
-        'check "确认格式"\ndone "已导出"',
-        'done "已复核并确认导出成功"',
+        'goal "导出月度报表"\nitem add "确认格式"\nask "用哪种格式导出|CSV|Excel"',
+        'item done 1 "已按用户选择导出 CSV"\ndone "已导出"',
+        'verdict 1 fail "页面尚未出现导出成功提示"',
+        'item done 1 "已确认导出成功提示"\ndone "已复核并确认导出成功"',
+        'verdict 1 pass "页面显示导出成功"',
     ]
 
     class FakeProvider:
@@ -72,8 +78,9 @@ def test_long_task_verification_gate_and_ask(monkeypatch):
     assert out == "已复核并确认导出成功"
     assert asked == [("用哪种格式导出", ["CSV", "Excel"])]
     assert any(k == "state" and d.get("state") == "paused" for k, d in events)
-    assert any(k == "step" and "完成前验证门" in d.get("desc", "") for k, d in events)
+    assert any(k == "step" and "验证门发现差异" in d.get("desc", "") for k, d in events)
     assert rec["checkpoints"]["score"] == 1.0
+    assert rec["checkpoints"]["verified"] is True
 
 
 def test_app_notes_and_secret_redaction(tmp_path, monkeypatch):
@@ -112,3 +119,85 @@ def test_osworld_win_bench_baseline():
     assert rep["total_cases"] == 25
     assert rep["route_accuracy"] == 1.0
     assert rep["avg_checkpoint_score"] == 1.0
+
+
+def test_ledger_full_protocol_persistence_and_deterministic_checks(tmp_path, monkeypatch):
+    from freefall_win import ledger as _lg
+
+    monkeypatch.setattr(_lg, "tasks_dir", lambda: tmp_path)
+
+    c_goal = parse('goal "核对采购单"')
+    c_con = parse('constraint "提交前必须确认"')
+    c_add = parse(f'item add "生成报表" expect "file:{tmp_path.as_posix()}/out.txt contains \'OK\'"')
+    c_done = parse('item done 1 "已生成"')
+    c_fact1 = parse('fact "总额" "¥1240" "报价单"')
+    c_fact2 = parse('fact "总额" "¥1284.5" "发票" auth')
+    c_ver = parse('verdict 1 pass "已核对"')
+    assert c_goal.verb == "goal" and c_con.verb == "constraint"
+    assert c_add.verb == "item_add" and "out.txt" in c_add.args["expect"]
+    assert c_done.verb == "item_done" and c_fact2.args["auth"] is True and c_ver.args["passed"] is True
+
+    lg = TaskLedger(goal=c_goal.args["text"])
+    lg.add_constraint(c_con.args["text"])
+    lg.add_item(c_add.args["text"], c_add.args["expect"])
+    lg.add_fact(c_fact1.args["key"], c_fact1.args["value"], c_fact1.args["source"])
+    lg.add_fact(c_fact2.args["key"], c_fact2.args["value"], c_fact2.args["source"], c_fact2.args["auth"])
+    # 敏感词过滤
+    ok_sens, _ = lg.add_fact("bank", "6222021234567890123", "chat")
+    assert ok_sens is False
+    # 冲突事实并列展示
+    rendered = lg.compact()
+    assert "[authoritative]" in rendered and "← 与权威来源冲突" in rendered
+
+    # 原子落盘与恢复
+    p = lg.save()
+    assert p.exists()
+    resumed = _lg.latest_resumable()
+    assert resumed is not None and resumed.task_id == lg.task_id
+
+    # 确定性检查：文件不存在时 fail
+    res1 = _lg.run_deterministic_checks(lg)
+    assert res1[0][1] is False
+    (tmp_path / "out.txt").write_text("status: OK", encoding="utf-8")
+    res2 = _lg.run_deterministic_checks(lg)
+    assert res2[0][1] is True
+
+
+def test_dry_run_ask_non_blocking_and_auto_upgrade_at_turn_12(monkeypatch, tmp_path):
+    from freefall_win import ledger as _lg
+    from freefall_win.agent import Agent
+
+    monkeypatch.setattr(_lg, "tasks_dir", lambda: tmp_path)
+
+    # 1. dry-run 下 ask 不阻塞
+    turns_dry = ['ask "选哪个？|A|B"', 'done "演练完成"']
+    class P1:
+        name = "p1"
+        def stream(self, sysp, msgs, stop):
+            yield turns_dry.pop(0)
+
+    s = Settings(provider="demo", mode="dry-run", workflow_memory=False)
+    ag = Agent(s, lambda k, d: None, ask_fn=lambda q, o: (_ for _ in ()).throw(RuntimeError("should not block")))
+    monkeypatch.setattr(ag, "_provider", lambda: P1())
+    monkeypatch.setattr(ag, "observe", lambda: _fake_ob())
+    assert ag._plan_loop("打开某文件", "dry-run", {"steps": []}) == "演练完成"
+
+    # 2. 短任务跑到第 12 轮自动升级为长任务模式（不被 max_turns=15 卡死，能继续到 14 轮完成）
+    turn_idx = [0]
+    class P2:
+        name = "p2"
+        def stream(self, sysp, msgs, stop):
+            turn_idx[0] += 1
+            if turn_idx[0] < 13:
+                yield "wait 10"
+            elif turn_idx[0] == 13:
+                yield 'done "完成"'
+            else:
+                yield 'verdict 1 pass "ok"'
+
+    s2 = Settings(provider="demo", mode="background", max_turns=15, max_turns_long=30, confirmations=False, workflow_memory=False)
+    ag2 = Agent(s2, lambda k, d: None)
+    monkeypatch.setattr(ag2, "_provider", lambda: P2())
+    monkeypatch.setattr(ag2, "observe", lambda: _fake_ob())
+    assert ag2._plan_loop("打开某文件", "background", {"steps": []}) == "完成"
+    assert ag2._ledger is not None and turn_idx[0] >= 13

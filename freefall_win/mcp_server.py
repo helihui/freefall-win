@@ -93,7 +93,12 @@ class MCPServer:
         self.events: list[tuple[str, dict]] = []
         self.done_ev = threading.Event()
         self.confirm = confirm or _win32_confirm
-        self.agent = Agent(self.s, self._on_event, self.confirm)
+        self._pending_ask: dict | None = None
+        self.agent = Agent(self.s, self._on_event, self.confirm, self._mcp_ask)
+
+    def _mcp_ask(self, question: str, options: list[str]) -> str | None:
+        self._pending_ask = {"needs_input": True, "question": question, "options": options}
+        return None
 
     def _on_event(self, kind: str, data: dict):
         self.events.append((kind, data))

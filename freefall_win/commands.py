@@ -240,8 +240,50 @@ def parse(line: str) -> Command | None:
     elif verb in ("inspect", "zoom", "highlight"):
         verb = "highlight" if verb == "highlight" else "inspect"
         a["x"], a["y"], a["w"], a["h"] = _nums(rest, 4)
-    elif verb in ("say", "note", "done", "todo", "check"):
+    elif verb in ("say", "note", "done", "todo", "check", "goal", "constraint"):
         a["text"] = _text(rest) if rest else ""
+    elif verb == "item":
+        if not rest:
+            raise ParseError("item 需要子命令：add / doing / done / block / fail")
+        sub = _s(rest[0]).lower()
+        sub_rest = rest[1:]
+        if sub == "add":
+            # item add "待办项" [expect "验证规格"]
+            expect = ""
+            if len(sub_rest) >= 3 and _s(sub_rest[-2]).lower() == "expect":
+                expect = _s(sub_rest[-1])
+                sub_rest = sub_rest[:-2]
+            return Command("item_add", {"text": _text(sub_rest), "expect": expect}, raw)
+        if sub in ("doing", "done", "block", "fail"):
+            if not sub_rest:
+                raise ParseError(f"item {sub} 需要项编号 N")
+            ref = _s(sub_rest[0]).lstrip("#")
+            detail = _text(sub_rest[1:]) if len(sub_rest) > 1 else ""
+            return Command(f"item_{sub}", {"ref": ref, "detail": detail}, raw)
+        raise ParseError(f"未知 item 子命令: {sub}")
+    elif verb == "fact":
+        # fact "键" "值" "来源" [auth]
+        if len(rest) < 2:
+            raise ParseError('fact 需要至少键与值：fact "键" "值" "来源" [auth]')
+        auth = False
+        tail = rest
+        if len(tail) >= 3 and _s(tail[-1]).lower() in ("auth", "authoritative"):
+            auth = True
+            tail = tail[:-1]
+        key = _s(tail[0])
+        val = _s(tail[1])
+        src = _text(tail[2:]) if len(tail) > 2 else "observed"
+        a.update({"key": key, "value": val, "source": src, "auth": auth})
+    elif verb == "verdict":
+        # verdict N pass|fail "证据或差异"
+        if len(rest) < 2:
+            raise ParseError('verdict 需要编号与结论：verdict 1 pass "证据"')
+        ref = _s(rest[0]).lstrip("#")
+        res_tok = _s(rest[1]).lower()
+        if res_tok not in ("pass", "fail"):
+            raise ParseError("verdict 结论必须是 pass 或 fail")
+        detail = _text(rest[2:]) if len(rest) > 2 else ""
+        a.update({"ref": ref, "passed": res_tok == "pass", "detail": detail})
     elif verb == "ask":
         raw_q = _text(rest) if rest else ""
         parts = [x.strip() for x in re.split(r"[|｜]", raw_q) if x.strip()]
@@ -345,6 +387,24 @@ def describe(cmd: Command, elements: dict | None = None) -> str:
         return f"完成待办：{a['text']}"
     if v == "ask":
         return f"向用户确认：{a['question']}"
+    if v == "goal":
+        return f"设定目标：{a['text']}"
+    if v == "constraint":
+        return f"记录约束：{a['text']}"
+    if v == "item_add":
+        return f"登记待办：{a['text']}"
+    if v == "item_doing":
+        return f"进行中：#{a['ref']}"
+    if v == "item_done":
+        return f"☑ 完成第 {a['ref']} 项" + (f"：{a['detail'][:30]}" if a.get("detail") else "")
+    if v == "item_block":
+        return f"⏸ 阻塞第 {a['ref']} 项" + (f"：{a['detail'][:30]}" if a.get("detail") else "")
+    if v == "item_fail":
+        return f"✕ 失败第 {a['ref']} 项" + (f"：{a['detail'][:30]}" if a.get("detail") else "")
+    if v == "fact":
+        return f"记录事实：{a['key']}={a['value']}"
+    if v == "verdict":
+        return f"{'✓ 复核通过' if a['passed'] else '✕ 复核未过'} #{a['ref']}" + (f"：{a['detail'][:30]}" if a.get("detail") else "")
     if v == "wait":
         return f"等待 {a['ms']}ms"
     if v == "hold":

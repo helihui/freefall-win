@@ -21,8 +21,8 @@ from . import app_notes, capture, instant, intent_fast, memory, uia, win32
 from .commands import ACTING, INK, Command, ParseError, describe, parse
 from .config import Settings, data_dir, redact_secrets
 from .executor import Executor, installed_apps
-from .ledger import TaskLedger, is_long_task
-from .prompt import INTENT_PROMPT, build_context, build_intent_context, system_prompt
+from .ledger import TaskLedger, is_long_task, latest_resumable, run_deterministic_checks
+from .prompt import INTENT_PROMPT, VERIFY_GATE_PROMPT, build_context, build_intent_context, system_prompt
 from .providers import Demo, Msg, Provider, ProviderError, lines_from, make_provider
 from .safety import SafetyGate
 
@@ -338,12 +338,17 @@ class Agent:
         stop = stop or self.stop
         provider = self._provider()
         space = self.s.effective_space()
+        resumed = None
+        if any(k in task for k in ("继续上次", "恢复上次", "继续未完成")):
+            resumed = latest_resumable()
+            if resumed:
+                task = resumed.task or resumed.goal
+        long_mode = bool(resumed) or is_long_task(task, self.s.long_task_mode)
+        self._ledger = resumed if resumed else (TaskLedger(goal=task, max_turns=self.s.max_turns_long) if (long_mode and mode not in ("dry-run", "guide")) else None)
         gate = SafetyGate(mode, self.s.confirmations, task, full_access=self.s.full_access)
-        long_mode = is_long_task(task)
-        self._ledger = TaskLedger(goal=task) if (long_mode and mode not in ("dry-run", "guide")) else None
-        verify_gate_hits = 0
-        base_turns = max(100, self.s.max_turns) if long_mode else self.s.max_turns
-        max_turns = min(self.s.max_turns, 10) if mode == "dry-run" else base_turns
+        max_turns = (self.s.max_turns_long if long_mode else self.s.max_turns)
+        if mode == "dry-run":
+            max_turns = min(self.s.max_turns, 10)
         confirmed: list[str] = []
         feedback: list[str] = []
         notes: list[str] = []
@@ -352,14 +357,43 @@ class Agent:
         empty_turns = 0
         last_turn_raw = ""
         repeat_turns = 0
-        # 意图理解、多句融合与路由已合并到首轮流式调用中（零额外 LLM RTT，直接提速 40~55%）
+        ask_count = len(self._ledger.questions) if self._ledger else 0
+        task_t0 = time.monotonic()
+        last_fp = self._ledger.state_fingerprint() if self._ledger else ""
+        stale_ledger_turns = 0
         plan_text = ""
         memories = memory.recall(task) if (self.s.workflow_memory and mode != "guide") else []
         last_app = ""
 
-        for turn in range(1, max_turns + 1):
+        turn = (self._ledger.turn if resumed else 0)
+        while turn < max_turns:
+            turn += 1
             if stop.is_set():
                 return None
+            # 墙钟预算检查（长任务）
+            if self._ledger and mode not in ("dry-run", "guide"):
+                if (time.monotonic() - task_t0) > max(1, self.s.task_budget_minutes) * 60:
+                    self._ledger.save()
+                    sc = self._ledger.checkpoint_score()
+                    self.emit("error", {"text": f"长任务达到时间预算（{self.s.task_budget_minutes}分钟），已保存进度 {sc['passed']}/{sc['total']} 项"})
+                    return None
+                self._ledger.turn = turn
+                self._ledger.max_turns = max_turns
+                sc = self._ledger.checkpoint_score()
+                gate.ledger_summary = f"{sc['passed']}/{sc['total']}项"
+            # 短任务跑到第 12 轮仍未结束 -> 自动升级为长任务模式
+            if turn == 12 and self._ledger is None and self.s.long_task_mode != "never" and mode not in ("dry-run", "guide"):
+                self._ledger = TaskLedger(goal=task, max_turns=self.s.max_turns_long)
+                for idx, st in enumerate(confirmed[-10:], 1):
+                    self._ledger.add_item(f"已执行步骤{idx}: {st[:45]}")
+                    self._ledger.set_item_status(str(idx), "done", "早期轮次已执行")
+                max_turns = self.s.max_turns_long
+                long_mode = True
+                feedback.append("Auto-upgraded to Long-task mode: maintain Task Ledger with item add/done/fact before proceeding.")
+            # 第 3 轮仍无 item 的兜底提醒
+            if self._ledger is not None and turn == 3 and not self._ledger.items:
+                feedback.append("Reminder: emit `goal` and `item add` lines to track sub-tasks in Task Ledger.")
+
             self.emit("state", {"state": "thinking", "text": f"第 {turn} 步"})
             t_turn = time.perf_counter()
             ob = self._fresh_observation() if turn == 1 else self.observe()
@@ -463,30 +497,84 @@ class Agent:
                     if nt.startswith("@this ") and ob.app and ob.app != "Freefall":
                         app_notes.add_note(ob.app, nt[6:])
                     if self._ledger is not None:
-                        self._ledger.add_note(nt)
+                        ok_f, msg_f = self._ledger.add_note(nt)
+                        if not ok_f:
+                            feedback.append(msg_f)
+                    continue
+                if cmd.verb == "goal":
+                    if self._ledger is None:
+                        self._ledger = TaskLedger(goal=cmd.args["text"], max_turns=self.s.max_turns_long)
+                    else:
+                        self._ledger.set_goal(cmd.args["text"])
+                    continue
+                if cmd.verb == "constraint":
+                    if self._ledger is None:
+                        self._ledger = TaskLedger(goal=task, max_turns=self.s.max_turns_long)
+                    self._ledger.add_constraint(cmd.args["text"])
+                    continue
+                if cmd.verb == "item_add":
+                    if self._ledger is None:
+                        self._ledger = TaskLedger(goal=task, max_turns=self.s.max_turns_long)
+                    self._ledger.add_item(cmd.args["text"], cmd.args.get("expect", ""))
+                    self.emit("step", {"desc": describe(cmd, {}), "raw": cmd.raw, "status": "ok"})
+                    continue
+                if cmd.verb in ("item_doing", "item_done", "item_block", "item_fail"):
+                    if self._ledger is None:
+                        self._ledger = TaskLedger(goal=task, max_turns=self.s.max_turns_long)
+                    st_map = {"item_doing": "doing", "item_done": "done", "item_block": "blocked", "item_fail": "failed"}
+                    if not self._ledger.set_item_status(cmd.args["ref"], st_map[cmd.verb], cmd.args.get("detail", "")):
+                        feedback.append(f"Item #{cmd.args['ref']} not found in Task Ledger.")
+                    else:
+                        self.emit("step", {"desc": describe(cmd, {}), "raw": cmd.raw, "status": "ok"})
+                    continue
+                if cmd.verb == "fact":
+                    if self._ledger is None:
+                        self._ledger = TaskLedger(goal=task, max_turns=self.s.max_turns_long)
+                    ok_f, msg_f = self._ledger.add_fact(cmd.args["key"], cmd.args["value"], cmd.args.get("source", "observed"), cmd.args.get("auth", False))
+                    if not ok_f:
+                        feedback.append(msg_f)
                     continue
                 if cmd.verb == "todo":
                     if self._ledger is None:
-                        self._ledger = TaskLedger(goal=task)
+                        self._ledger = TaskLedger(goal=task, max_turns=self.s.max_turns_long)
                     self._ledger.add_todo(cmd.args["text"])
                     self.emit("step", {"desc": describe(cmd, {}), "raw": cmd.raw, "status": "ok"})
                     continue
                 if cmd.verb == "check":
                     if self._ledger is None:
-                        self._ledger = TaskLedger(goal=task)
+                        self._ledger = TaskLedger(goal=task, max_turns=self.s.max_turns_long)
                     self._ledger.check_todo(cmd.args["text"])
                     self.emit("step", {"desc": describe(cmd, {}), "raw": cmd.raw, "status": "ok"})
                     continue
                 if cmd.verb == "ask":
                     q_txt = cmd.args["question"]
                     opts = cmd.args.get("options") or []
+                    prev_ans = self._ledger.answered_before(q_txt) if self._ledger else None
+                    if prev_ans is not None:
+                        feedback.append(f"Already answered earlier ({q_txt!r} -> {prev_ans!r}); do NOT ask again.")
+                        continue
+                    if ask_count >= 5:
+                        feedback.append("Ask limit (5) reached for this task. Choose the best option based on current facts and state your assumption in summary.")
+                        continue
+                    ask_count += 1
+                    if mode == "dry-run":
+                        assumed = opts[0] if opts else "默认方案"
+                        feedback.append(f"[dry-run] Question {q_txt!r} not blocking; assumed {assumed!r}.")
+                        self.emit("step", {"desc": f"[演练提问] {q_txt}（假设选：{assumed}）", "raw": cmd.raw, "status": "ok"})
+                        continue
+                    if not self.s.ask_enabled:
+                        feedback.append("Ask is disabled in settings; proceed or block the item if essential info is missing.")
+                        continue
                     self.emit("state", {"state": "paused", "text": f"等待你的选择：{q_txt[:24]}"})
                     ans = self.ask_fn(q_txt, opts) if self.ask_fn else None
                     if stop.is_set() or ans is None:
+                        if self._ledger:
+                            self._ledger.save()
                         self.cancel("已取消问答")
                         return None
                     if self._ledger is not None:
-                        self._ledger.add_answer(q_txt, ans)
+                        self._ledger.add_answer(q_txt, ans, opts)
+                        self._ledger.save()
                     else:
                         notes.append(f"用户回答 {q_txt}: {ans}")
                     feedback.append(f"User answered {q_txt!r}: {ans!r}. Proceed accordingly.")
@@ -527,27 +615,46 @@ class Agent:
             self.emit("timing", {"turn": turn, "first_line_ms": (t_first[0] - t_turn) * 1000 if t_first[0] else 0,
                                  "turn_ms": (t_end - t_turn) * 1000, "elements": len(ob.elements)})
 
+            if self._ledger is not None:
+                cur_fp = self._ledger.state_fingerprint()
+                if cur_fp == last_fp and n_cmds == 0:
+                    stale_ledger_turns += 1
+                    if stale_ledger_turns >= 5:
+                        self._ledger.save()
+                        sc = self._ledger.checkpoint_score()
+                        self.emit("error", {"text": f"长任务连续 5 轮无进展，已保存进度 {sc['passed']}/{sc['total']} 项"})
+                        return None
+                else:
+                    last_fp = cur_fp
+                    stale_ledger_turns = 0
+                self._ledger.save()
+
             if done_summary is not None:
-                if self._ledger is not None and mode not in ("dry-run", "guide"):
-                    pending = self._ledger.pending_todos()
-                    if (pending or not self._ledger.verified_done) and verify_gate_hits < 2:
-                        verify_gate_hits += 1
-                        self._ledger.verified_done = True
-                        msg = "Verification Gate: before finishing, re-read the target UI/Web state to confirm all changes persisted"
-                        if pending:
-                            msg += f" and mark remaining todos with `check`: {', '.join(pending)}"
-                        feedback.append(msg)
-                        self.emit("step", {"desc": "完成前验证门：复核最终界面状态与台账…", "raw": "verify", "status": "run"})
+                if self._ledger is not None and self.s.verify_done and mode not in ("dry-run", "guide"):
+                    if not self._ledger.items and confirmed:
+                        for idx, st in enumerate(confirmed[-8:], 1):
+                            self._ledger.add_item(st[:50])
+                            self._ledger.set_item_status(str(idx), "done", "已执行")
+                    v_ok, v_msg = self._run_verify_gate(provider, space, stop)
+                    if not v_ok:
+                        feedback.append(f"Verification Gate failed: {v_msg}. Fix the discrepancies and verify again.")
                         done_summary = None
                 if done_summary is not None:
                     if self._ledger is not None:
                         self._ledger.verified_done = True
-                        record["checkpoints"] = self._ledger.checkpoint_score()
+                        self._ledger.completed = True
+                        self._ledger.save()
+                        sc = self._ledger.checkpoint_score()
+                        record["checkpoints"] = sc
+                        record["ledger"] = sc
                     if acted_web:
                         from .browser import get_browser
                         get_browser().set_control_indicator(True, f"freefall-win · 已完成：{done_summary[:22]}")
                     if self.s.workflow_memory and not self.s.private_app and mode not in ("dry-run", "guide") and confirmed:
-                        memory.record_success(task, last_app, confirmed, done_summary)
+                        if self._ledger is not None and len(confirmed) > 10:
+                            memory.record_long_template(task, last_app, [it.text for it in self._ledger.items], done_summary)
+                        else:
+                            memory.record_success(task, last_app, confirmed, done_summary)
                     self.emit("done", {"text": done_summary})
                     return done_summary
             if self._web_dirty and mode not in ("dry-run", "guide"):
@@ -568,8 +675,69 @@ class Agent:
             if mode not in ("dry-run", "guide") and not (acted_web and not acted_desktop):
                 self.emit("state", {"state": "working", "text": "等待画面稳定"})
                 capture.wait_settled(win32.working_monitor(), stop=self.stop)
-        self.emit("error", {"text": f"达到最大步数 {max_turns}，已停止"})
+        if self._ledger is not None:
+            self._ledger.save()
+            sc = self._ledger.checkpoint_score()
+            record["ledger"] = sc
+            self.emit("error", {"text": f"达到最大步数 {max_turns}，已保存台账进度 {sc['passed']}/{sc['total']} 项（可恢复）"})
+        else:
+            self.emit("error", {"text": f"达到最大步数 {max_turns}，已停止"})
         return None
+
+    def _run_verify_gate(self, provider: Provider, space: str, stop: threading.Event) -> tuple[bool, str]:
+        """独立完成前验证门（最多 3 轮）：确定性 expect 硬校验 + 模型逐项 verdict 复核。"""
+        assert self._ledger is not None
+        self.emit("step", {"desc": "完成前验证门：独立复核真实界面与台账…", "raw": "verify", "status": "run"})
+        for _vturn in range(1, 4):
+            if stop.is_set():
+                return False, "stopped"
+            ob = self.observe()
+            det = run_deterministic_checks(self._ledger, elements=ob.elements, web_text=self._web_state)
+            det_failed = {iid: reason for iid, ok, reason in det if not ok}
+            det_lines = [f"Item #{iid} deterministic check: {'PASS' if ok else 'FAIL'} ({reason})" for iid, ok, reason in det]
+            f = ob.frame
+            el_lines = [x for x in (self._fmt_el(e, f, space) for e in ob.elements) if x]
+            ctx = build_context(
+                task=self._ledger.goal, width=f.width, height=f.height, turn=_vturn, max_turns=3,
+                app=ob.app, title=ob.title, cursor=None, elements=el_lines, held=[], confirmed=[],
+                feedback=det_lines, notes=[], space=space, mode="verify", history=[],
+                windows=ob.windows, som=False, web_state=self._web_state, ledger_text=self._ledger.compact(),
+            )
+            img = f.jpeg()
+            verdicts = {}
+            for line in lines_from(provider.stream(VERIFY_GATE_PROMPT, [Msg("user", ctx, [img])], stop)):
+                try:
+                    c = parse(line)
+                except ParseError:
+                    continue
+                if not c:
+                    continue
+                if c.verb == "verdict":
+                    ref = c.args["ref"]
+                    passed = bool(c.args["passed"])
+                    detail = c.args.get("detail", "")
+                    # 硬证据不可翻案：确定性检查 FAIL 的项强制 fail
+                    if ref.isdigit() and int(ref) in det_failed:
+                        passed = False
+                        detail = det_failed[int(ref)]
+                    verdicts[ref] = (passed, detail)
+                elif c.verb == "item_done":
+                    self._ledger.set_item_status(c.args["ref"], "done", c.args.get("detail", ""))
+            # 若模型未发 verdict，且确定性检查无 fail 且无 pending 项，放行
+            fails = [f"#{r}: {d}" for r, (ok, d) in verdicts.items() if not ok]
+            for iid, reason in det_failed.items():
+                if str(iid) not in verdicts:
+                    fails.append(f"#{iid}: {reason}")
+            if not fails and (verdicts or not self._ledger.pending_items()):
+                self.emit("step", {"desc": "验证门通过：所有检查点已核实", "raw": "verify", "status": "ok"})
+                return True, "ok"
+            for r, (ok, d) in verdicts.items():
+                if not ok:
+                    self._ledger.set_item_status(r, "pending", d)
+            if fails:
+                self.emit("step", {"desc": f"验证门发现差异：{'; '.join(fails[:2])}", "raw": "verify", "status": "failed"})
+                return False, "; ".join(fails)
+        return False, "验证轮未通过"
 
     # ------------------------------------------------------------ 执行单条命令
     def _execute(self, cmd: Command, ob: Observation, space: str, gate: SafetyGate,
