@@ -23,7 +23,7 @@ MAX_WAIT_MS = 10000
 # 会改变电脑状态的动作（引导模式全部拒绝）
 ACTING = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
           "el_press", "el_type", "el_focus", "open", "focus_window", "clipboard", "locate",
-          "web_open", "web_click", "web_type", "web_back"}
+          "web_open", "web_click", "web_type", "web_back", "web_tab"}
 INK = {"point", "el_point", "circle", "arrow", "highlight", "clear"}
 
 
@@ -222,6 +222,10 @@ def parse(line: str) -> Command | None:
             return Command("web_read", {}, raw)
         if sub == "back":
             return Command("web_back", {}, raw)
+        if sub in ("tab", "switch"):
+            return Command("web_tab", {"query": _text(sub_rest)}, raw)
+        if sub == "tabs":
+            return Command("web_tabs", {}, raw)
         raise ParseError(f"未知 web 子命令: {sub}")
     elif verb in ("inspect", "zoom", "highlight"):
         verb = "highlight" if verb == "highlight" else "inspect"
@@ -308,6 +312,10 @@ def describe(cmd: Command, elements: dict | None = None) -> str:
         return "[网页] 读取页面内容"
     if v == "web_back":
         return "[网页] 后退"
+    if v == "web_tab":
+        return f"[网页] 切换到标签页 {a['query']}"
+    if v == "web_tabs":
+        return "[网页] 列出已打开标签页"
     if v == "wait":
         return f"等待 {a['ms']}ms"
     if v == "hold":

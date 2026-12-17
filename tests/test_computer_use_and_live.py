@@ -278,3 +278,36 @@ def test_onboarding_dialog_steps():
     assert dlg.stack.currentIndex() == 3
     assert dlg.next_btn.text() == "开始使用"
     dlg.close()
+
+
+def test_browser_tab_selection_and_commands(monkeypatch):
+    from freefall_win.browser import BrowserCDP
+    from freefall_win.commands import parse
+
+    c1 = parse('web tab "2"')
+    assert c1.verb == "web_tab" and c1.args["query"] == "2"
+    c2 = parse("web tabs")
+    assert c2.verb == "web_tabs"
+
+    br = BrowserCDP()
+    fake_targets = [
+        {"id": "t-1", "title": "百度一下", "url": "https://www.baidu.com", "webSocketDebuggerUrl": "ws://1"},
+        {"id": "t-2", "title": "ChatGPT", "url": "https://chatgpt.com", "webSocketDebuggerUrl": "ws://2"},
+    ]
+    activated = []
+    monkeypatch.setattr(br, "_targets", lambda: fake_targets)
+    monkeypatch.setattr(br._http, "get", lambda u: activated.append(u))
+    monkeypatch.setattr(br, "_eval", lambda _expr: {"url": "https://chatgpt.com", "title": "ChatGPT", "elements": [], "text": "hi"})
+
+    snap = br.select_tab("ChatGPT")
+    assert snap["title"] == "ChatGPT"
+    assert br._selected_id == "t-2"
+    assert br._active_ws() == "ws://2"
+    assert any(u.endswith("/json/activate/t-2") for u in activated)
+
+    tabs = br.tabs()
+    assert len(tabs) == 2 and tabs[1]["active"] is True and tabs[0]["active"] is False
+
+    # 按序号切回第 1 个标签页
+    br.select_tab("1")
+    assert br._selected_id == "t-1" and br._active_ws() == "ws://1"

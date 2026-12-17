@@ -7,7 +7,7 @@ import time
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+                               QListWidget, QListWidgetItem, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import win32
 from ..config import MODES, Settings, data_dir
@@ -21,6 +21,7 @@ class Panel(QWidget):
     stop_clicked = Signal()
     mode_changed = Signal(str)
     full_access_toggled = Signal(bool)
+    tab_selected = Signal(str)
     settings_clicked = Signal()
     guide_clicked = Signal()
     mic_clicked = Signal()
@@ -65,6 +66,8 @@ class Panel(QWidget):
             "QPushButton:checked { background: rgba(239,68,68,215); border: 1px solid #f87171; color: #fff; font-weight: 600; }"
         )
         self.perm_btn.toggled.connect(self.full_access_toggled)
+        self.tab_btn = QPushButton("🌐", objectName="Icon", toolTip="选择要控制的浏览器标签页 (Tab)")
+        self.tab_btn.clicked.connect(self._open_tab_menu)
         guide = QPushButton("?", objectName="Icon", toolTip="使用引导教程")
         guide.clicked.connect(self.guide_clicked)
         gear = QPushButton("⚙", objectName="Icon", toolTip="设置")
@@ -76,6 +79,7 @@ class Panel(QWidget):
         head.addWidget(self.status, 1)
         head.addWidget(self.perm_btn)
         head.addWidget(self.live_btn)
+        head.addWidget(self.tab_btn)
         head.addWidget(guide)
         head.addWidget(gear)
         head.addWidget(close)
@@ -196,6 +200,23 @@ class Panel(QWidget):
         hk = s.ptt_hotkey.replace("+", "+").title()
         self.hint.setText(f"按住 {hk} 说话 · {s.bar_hotkey.title()} 打开此框 · Esc 连按两次急停")
         self.status.setText(f"屏幕 → {s.preset.label}" + (f" · {s.effective_model()}" if s.provider != "demo" else ""))
+
+    def _open_tab_menu(self):
+        from ..browser import get_browser
+        br = get_browser()
+        tabs = br.tabs()
+        menu = QMenu(self)
+        if not tabs:
+            act = menu.addAction("未检测到 CDP 浏览器 · 点击启动托管浏览器")
+            act.triggered.connect(lambda: self.tab_selected.emit("__launch__"))
+        else:
+            for t in tabs:
+                title = (t.get("title") or t.get("url") or "未命名标签页")[:38]
+                prefix = "✓ " if t.get("active") else "   "
+                act = menu.addAction(f"{prefix}[{t['index']}] {title}")
+                tid = t.get("id") or str(t["index"])
+                act.triggered.connect(lambda _=False, q=tid: self.tab_selected.emit(q))
+        menu.exec(self.tab_btn.mapToGlobal(self.tab_btn.rect().bottomLeft()))
 
     def _submit(self):
         t = self.ask.text().strip()

@@ -70,6 +70,7 @@ class FreefallApp:
         self.panel.stop_clicked.connect(lambda: self.agent.cancel("已停止"))
         self.panel.mode_changed.connect(self.set_mode)
         self.panel.full_access_toggled.connect(self.set_full_access)
+        self.panel.tab_selected.connect(self.select_browser_tab)
         self.panel.settings_clicked.connect(self.open_settings)
         self.panel.guide_clicked.connect(self.open_onboarding)
         self.panel.mic_clicked.connect(lambda: self.overlay.set_state("listening", f"按住 {self.s.ptt_hotkey} 说话", hold=2.5))
@@ -133,6 +134,22 @@ class FreefallApp:
         self.panel.apply_settings(self.s)
         for k, a in self.mode_actions.items():
             a.setChecked(k == mode)
+
+    def select_browser_tab(self, target: str):
+        def _run():
+            from ..browser import get_browser
+            br = get_browser()
+            try:
+                if target == "__launch__":
+                    snap = br.open_url("https://www.baidu.com")
+                else:
+                    snap = br.select_tab(target)
+                self.agent._web_state = self.agent._fmt_web(snap, br.tabs())
+                title = (snap.get("title") or snap.get("url") or "当前标签页")[:28]
+                self.b.event.emit("status", {"text": f"🌐 已锁定标签页：{title}"})
+            except Exception as e:
+                self.b.event.emit("status", {"text": f"标签页切换失败：{e}"})
+        threading.Thread(target=_run, daemon=True).start()
 
     def set_full_access(self, on: bool):
         self.s.full_access = bool(on)

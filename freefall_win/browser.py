@@ -72,6 +72,7 @@ class BrowserCDP:
         self._base = f"http://127.0.0.1:{port}"
         self._lock = threading.Lock()
         self._http = httpx.Client(timeout=5.0, trust_env=False)
+        self._selected_id: str | None = None
 
     def _targets(self) -> list[dict]:
         try:
@@ -110,16 +111,24 @@ class BrowserCDP:
                 return True
         return False
 
-    def _active_ws(self) -> str:
+    def _normal_targets(self) -> list[dict]:
         targets = self._targets()
+        normal = [t for t in targets if not t.get("url", "").startswith(("devtools://", "chrome-extension://", "edge://"))]
+        return normal or targets
+
+    def _active_target(self) -> dict:
+        targets = self._normal_targets()
         if not targets:
             raise RuntimeError("浏览器未连接 CDP，请先 web open 打开网页")
-        # 优先非 devtools / 非 chrome-extension 的页面
-        for t in targets:
-            u = t.get("url", "")
-            if not u.startswith(("devtools://", "chrome-extension://", "edge://")):
-                return t["webSocketDebuggerUrl"]
-        return targets[0]["webSocketDebuggerUrl"]
+        if self._selected_id:
+            for t in targets:
+                if t.get("id") == self._selected_id:
+                    return t
+        self._selected_id = targets[0].get("id")
+        return targets[0]
+
+    def _active_ws(self) -> str:
+        return self._active_target()["webSocketDebuggerUrl"]
 
     def _send_cdp(self, method: str, params: dict | None = None) -> dict:
         ws_url = self._active_ws()
@@ -147,7 +156,48 @@ class BrowserCDP:
 
     # ------------------------------------------------------------ 公开动作
     def tabs(self) -> list[dict]:
-        return [{"title": t.get("title", ""), "url": t.get("url", "")} for t in self._targets()]
+        targets = self._normal_targets()
+        cur = self._selected_id or (targets[0].get("id") if targets else None)
+        return [
+            {
+                "id": t.get("id", ""),
+                "index": i + 1,
+                "title": t.get("title", ""),
+                "url": t.get("url", ""),
+                "active": t.get("id") == cur,
+            }
+            for i, t in enumerate(targets)
+        ]
+
+    def select_tab(self, query: str) -> dict:
+        """按序号(1/2/t1)、targetId 或标题/URL 关键词激活并锁定浏览器标签页。"""
+        q = (query or "").strip()
+        with self._lock:
+            targets = self._normal_targets()
+            if not targets:
+                raise RuntimeError("未检测到已打开的浏览器标签页")
+            chosen = None
+            idx_str = q.lstrip("tT#")
+            if idx_str.isdigit():
+                idx = int(idx_str) - 1
+                if 0 <= idx < len(targets):
+                    chosen = targets[idx]
+            if chosen is None:
+                ql = q.lower()
+                for t in targets:
+                    if t.get("id") == q or ql in (t.get("title", "") + " " + t.get("url", "")).lower():
+                        chosen = t
+                        break
+            if chosen is None:
+                raise RuntimeError(f"未找到匹配的标签页: {query}")
+            tid = chosen.get("id", "")
+            self._selected_id = tid
+            if tid:
+                try:
+                    self._http.get(f"{self._base}/json/activate/{tid}")
+                except Exception:
+                    pass
+            return self._eval(_JS_SNAPSHOT) or {"url": chosen.get("url", ""), "title": chosen.get("title", ""), "elements": [], "text": ""}
 
     def open_url(self, url: str) -> dict:
         if not url.startswith(("http://", "https://", "about:")):

@@ -699,42 +699,58 @@ class Agent:
             return self._do_web(v, a, ex, feedback)
         return f"error: unsupported {v}"
 
-    def _fmt_web(self, snap: dict) -> str:
+    def _fmt_web(self, snap: dict, tabs: list[dict] | None = None) -> str:
         if not snap or not snap.get("url"):
             return ""
         els = "\n".join(snap.get("elements") or [])
         txt = (snap.get("text") or "")[:900]
-        return f"Title: {snap.get('title', '')}\nURL: {snap.get('url', '')}\nWeb elements:\n{els or '(none)'}\nPage text snippet:\n{txt}"
+        tab_line = ""
+        if tabs and len(tabs) > 1:
+            items = [f"{'*' if t.get('active') else ''}[{t['index']}] {t.get('title') or t.get('url', '')[:40]}" for t in tabs[:10]]
+            tab_line = "Open tabs: " + " | ".join(items) + "\n"
+        return f"{tab_line}Title: {snap.get('title', '')}\nURL: {snap.get('url', '')}\nWeb elements:\n{els or '(none)'}\nPage text snippet:\n{txt}"
 
     def _do_web(self, v: str, a: dict, ex: Executor, feedback: list[str] | None) -> str:
         from .browser import get_browser
-        if ex.dry and v != "web_read":
+        if ex.dry and v not in ("web_read", "web_tabs"):
             return f"将执行网页操作 {v}"
         br = get_browser()
+        if v == "web_tabs":
+            tabs = br.tabs()
+            if not tabs and feedback is not None:
+                feedback.append("No active CDP web tabs; call web open \"https://...\" first.")
+            elif feedback is not None:
+                desc = "; ".join(f"{'*' if t.get('active') else ''}[{t['index']}] {t['title'][:40]} ({t['url'][:60]})" for t in tabs)
+                feedback.append(f"Browser tabs: {desc}")
+            return "ok"
+        if v == "web_tab":
+            snap = br.select_tab(a["query"])
+            self._web_state = self._fmt_web(snap, br.tabs())
+            return "ok"
         if v == "web_open":
             snap = br.open_url(a["url"])
-            self._web_state = self._fmt_web(snap)
+            self._web_state = self._fmt_web(snap, br.tabs())
             return "ok"
         if v == "web_read":
             snap = br.snapshot()
-            self._web_state = self._fmt_web(snap)
+            self._web_state = self._fmt_web(snap, br.tabs())
             if not self._web_state and feedback is not None:
                 feedback.append("No active CDP web page; call web open \"https://...\" first.")
             return "ok"
         if v == "web_click":
             res = br.click(a["target"])
             if res == "ok":
-                self._web_state = self._fmt_web(br.snapshot())
+                self._web_state = self._fmt_web(br.snapshot(), br.tabs())
             return res
         if v == "web_type":
             res = br.type_text(a["target"], a["text"], submit=a.get("submit", False), replace=(self.s.input_mode == "replace"))
             if res == "ok":
-                self._web_state = self._fmt_web(br.snapshot())
+                self._web_state = self._fmt_web(br.snapshot(), br.tabs())
             return res
         if v == "web_back":
             res = br.back()
             if res == "ok":
-                self._web_state = self._fmt_web(br.snapshot())
+                self._web_state = self._fmt_web(br.snapshot(), br.tabs())
             return res
         return f"error: unsupported {v}"
 
@@ -743,7 +759,7 @@ class Agent:
             app, title = win32.active_app()
             items = intent_fast.suggest_next(
                 task=task, summary=summary, app=app, title=title,
-                web_url=self._web_state.splitlines()[1][5:] if "URL: " in self._web_state else "",
+                web_url=next((ln[5:] for ln in self._web_state.splitlines() if ln.startswith("URL: ")), ""),
                 confirmed=confirmed, model_next=model_next,
             )
             self.emit("suggestions", {"items": items})
