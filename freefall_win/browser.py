@@ -408,7 +408,7 @@ class BrowserController:
 def _js_control_overlay(active: bool, label: str) -> str:
     if not active:
         return "(() => { const el = document.getElementById('__ff_control_overlay'); if (el) el.remove(); return 'off'; })()"
-    lbl = json.dumps(label or "freefall-win 正在控制...")
+    lbl = json.dumps(label or "freefall-win 正在控制...", ensure_ascii=False)
     return f"""(() => {{
       const ID = '__ff_control_overlay', STYLE_ID = '__ff_control_style';
       if (!document.getElementById(STYLE_ID)) {{
