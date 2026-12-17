@@ -169,6 +169,58 @@ def monitor_for_point(x: int, y: int) -> Monitor:
     return next((m for m in mons if m.primary), mons[0])
 
 
+def monitor_for_hwnd(hwnd: int) -> Monitor:
+    r = window_rect(hwnd)
+    if r and r[2] > 20 and r[3] > 20:
+        return monitor_for_point(r[0] + r[2] // 2, r[1] + r[3] // 2)
+    return monitor_for_point(*cursor_pos())
+
+
+def monitor_label(mon: Monitor, mons: list[Monitor] | None = None) -> str:
+    if mon.primary:
+        return "主屏"
+    all_m = mons if mons is not None else monitors()
+    exts = [m for m in all_m if not m.primary]
+    if len(exts) <= 1:
+        return "扩展屏"
+    for i, m in enumerate(exts, 1):
+        if m.index == mon.index:
+            return f"扩展屏{i}"
+    return "扩展屏"
+
+
+def monitor_summary(current: Monitor | None = None) -> str:
+    mons = monitors()
+    if len(mons) <= 1:
+        return ""
+    cur_idx = current.index if current else -1
+    parts = []
+    for m in mons:
+        tag = "*" if m.index == cur_idx else ""
+        parts.append(f"{tag}[{monitor_label(m, mons)}] {m.width}x{m.height} @({m.left},{m.top})")
+    return " | ".join(parts)
+
+
+def find_monitor(query: str) -> Monitor | None:
+    mons = monitors()
+    if not mons:
+        return None
+    q = (query or "").strip().lower()
+    if any(k in q for k in ("主", "primary", "main", "1")):
+        return next((m for m in mons if m.primary), mons[0])
+    if any(k in q for k in ("扩展", "副", "ext", "second", "2")):
+        exts = [m for m in mons if not m.primary]
+        if exts:
+            for i, m in enumerate(exts, 1):
+                if str(i) in q and i > 1:
+                    return m
+            return exts[0]
+    for m in mons:
+        if q in monitor_label(m, mons).lower() or q in m.name.lower():
+            return m
+    return None
+
+
 def working_monitor() -> Monitor:
     """要“看”的显示器：前台窗口所在的显示器，否则光标所在的显示器。"""
     hwnd = foreground_window()

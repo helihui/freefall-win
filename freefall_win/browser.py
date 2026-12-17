@@ -192,12 +192,22 @@ class BrowserCDP:
             if chosen is None:
                 raise RuntimeError(f"未找到匹配的标签页: {query}")
             tid = chosen.get("id", "")
+            prev_id = self._selected_id
+            if prev_id and prev_id != tid:
+                try:
+                    self._eval(_js_control_overlay(False, ""))
+                except Exception:
+                    pass
             self._selected_id = tid
             if tid:
                 try:
                     self._http.get(f"{self._base}/json/activate/{tid}")
                 except Exception:
                     pass
+            try:
+                self._eval(_js_control_overlay(True, "freefall-win 正在控制..."))
+            except Exception:
+                pass
             return self._eval(_JS_SNAPSHOT) or {"url": chosen.get("url", ""), "title": chosen.get("title", ""), "elements": [], "text": ""}
 
     def open_url(self, url: str) -> dict:
@@ -288,6 +298,15 @@ class BrowserCDP:
             time.sleep(0.4)
             return "ok"
 
+    def set_control_indicator(self, active: bool, label: str = "freefall-win 正在控制...") -> None:
+        if not self._targets():
+            return
+        try:
+            with self._lock:
+                self._eval(_js_control_overlay(active, label))
+        except Exception:
+            pass
+
 
 class BrowserController:
     """统一浏览器控制器：自动协同 CDP（直连/托管）与 Chrome/Edge 扩展通道（日常浏览器免 9222 端口）。"""
@@ -377,6 +396,45 @@ class BrowserController:
     def back(self) -> str:
         ch = self._pick_channel(False)
         return self.ext.back() if ch == "ext" else self.cdp.back()
+
+    def set_control_indicator(self, active: bool, label: str = "freefall-win 正在控制...") -> None:
+        ch = self._pick_channel(False)
+        if ch == "ext":
+            self.ext.set_control_indicator(active, label)
+        elif ch == "cdp":
+            self.cdp.set_control_indicator(active, label)
+
+
+def _js_control_overlay(active: bool, label: str) -> str:
+    if not active:
+        return "(() => { const el = document.getElementById('__ff_control_overlay'); if (el) el.remove(); return 'off'; })()"
+    lbl = json.dumps(label or "freefall-win 正在控制...")
+    return f"""(() => {{
+      const ID = '__ff_control_overlay', STYLE_ID = '__ff_control_style';
+      if (!document.getElementById(STYLE_ID)) {{
+        const st = document.createElement('style');
+        st.id = STYLE_ID;
+        st.textContent = `@keyframes __ff_border_pulse {{ 0%,100% {{ border-color: rgba(56,189,248,0.95); box-shadow: inset 0 0 18px rgba(37,99,235,0.65); }} 50% {{ border-color: rgba(37,99,235,0.45); box-shadow: inset 0 0 8px rgba(56,189,248,0.28); }} }} @keyframes __ff_dot_blink {{ 0%,100% {{ opacity:1; transform:scale(1); }} 50% {{ opacity:0.45; transform:scale(0.8); }} }}`;
+        (document.head || document.documentElement).appendChild(st);
+      }}
+      let root = document.getElementById(ID);
+      if (!root) {{
+        root = document.createElement('div');
+        root.id = ID;
+        root.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;box-sizing:border-box;border:3px solid rgba(56,189,248,0.95);animation:__ff_border_pulse 1.3s ease-in-out infinite;display:flex;justify-content:center;align-items:flex-start;';
+        const pill = document.createElement('div');
+        pill.style.cssText = 'margin-top:6px;padding:4px 14px;border-radius:999px;background:linear-gradient(90deg,rgba(14,165,233,0.92),rgba(37,99,235,0.92));color:#fff;font:600 12px/1.4 "Microsoft YaHei UI",system-ui,sans-serif;box-shadow:0 4px 14px rgba(14,165,233,0.45);display:flex;align-items:center;gap:7px;';
+        const dot = document.createElement('span');
+        dot.style.cssText = 'width:7px;height:7px;border-radius:50%;background:#e0f2fe;animation:__ff_dot_blink 1s ease-in-out infinite;';
+        const txt = document.createElement('span');
+        txt.id = '__ff_control_text';
+        pill.appendChild(dot); pill.appendChild(txt); root.appendChild(pill);
+        (document.body || document.documentElement).appendChild(root);
+      }}
+      const txtEl = document.getElementById('__ff_control_text');
+      if (txtEl) txtEl.textContent = {lbl};
+      return 'on';
+    }})()"""
 
 
 _browser: BrowserController | None = None

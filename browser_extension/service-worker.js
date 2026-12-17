@@ -113,6 +113,73 @@ function domBack() {
   return "ok";
 }
 
+function domSetControlOverlay(active, label) {
+  const ID = "__ff_control_overlay";
+  const STYLE_ID = "__ff_control_style";
+  let root = document.getElementById(ID);
+  if (!active) {
+    if (root) root.remove();
+    return "off";
+  }
+  if (!document.getElementById(STYLE_ID)) {
+    const st = document.createElement("style");
+    st.id = STYLE_ID;
+    st.textContent = `
+      @keyframes __ff_border_pulse {
+        0%, 100% { border-color: rgba(56, 189, 248, 0.95); box-shadow: inset 0 0 18px rgba(37, 99, 235, 0.65); }
+        50% { border-color: rgba(37, 99, 235, 0.45); box-shadow: inset 0 0 8px rgba(56, 189, 248, 0.28); }
+      }
+      @keyframes __ff_dot_blink {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.45; transform: scale(0.8); }
+      }
+    `;
+    (document.head || document.documentElement).appendChild(st);
+  }
+  if (!root) {
+    root = document.createElement("div");
+    root.id = ID;
+    root.style.cssText = [
+      "position:fixed",
+      "inset:0",
+      "z-index:2147483646",
+      "pointer-events:none",
+      "box-sizing:border-box",
+      "border:3px solid rgba(56,189,248,0.95)",
+      "animation:__ff_border_pulse 1.3s ease-in-out infinite",
+      "display:flex",
+      "justify-content:center",
+      "align-items:flex-start",
+    ].join(";");
+    const pill = document.createElement("div");
+    pill.id = "__ff_control_pill";
+    pill.style.cssText = [
+      "margin-top:6px",
+      "padding:4px 14px",
+      "border-radius:999px",
+      "background:linear-gradient(90deg, rgba(14,165,233,0.92), rgba(37,99,235,0.92))",
+      "color:#fff",
+      "font:600 12px/1.4 'Microsoft YaHei UI',system-ui,sans-serif",
+      "box-shadow:0 4px 14px rgba(14,165,233,0.45)",
+      "display:flex",
+      "align-items:center",
+      "gap:7px",
+      "letter-spacing:0.3px",
+    ].join(";");
+    const dot = document.createElement("span");
+    dot.style.cssText = "width:7px;height:7px;border-radius:50%;background:#e0f2fe;animation:__ff_dot_blink 1s ease-in-out infinite;";
+    const txt = document.createElement("span");
+    txt.id = "__ff_control_text";
+    pill.appendChild(dot);
+    pill.appendChild(txt);
+    root.appendChild(pill);
+    (document.body || document.documentElement).appendChild(root);
+  }
+  const txtEl = document.getElementById("__ff_control_text");
+  if (txtEl) txtEl.textContent = label || "freefall-win 正在控制...";
+  return "on";
+}
+
 async function runInTab(tabId, func, args = []) {
   const res = await chrome.scripting.executeScript({
     target: { tabId },
@@ -156,6 +223,7 @@ async function handleRpc(method, params) {
     const q = String(params?.query || "").trim();
     const all = (await chrome.tabs.query({})).filter((t) => t.url && !t.url.startsWith("devtools://"));
     if (!all.length) throw new Error("未检测到已打开的浏览器标签页");
+    const prevId = await getLockedTabId();
     let chosen = null;
     const idxStr = q.replace(/^[tT#]+/, "");
     if (/^\d+$/.test(idxStr)) {
@@ -167,15 +235,34 @@ async function handleRpc(method, params) {
       chosen = all.find((t) => String(t.id) === q || `${t.title || ""} ${t.url || ""}`.toLowerCase().includes(ql));
     }
     if (!chosen) throw new Error(`未找到匹配的标签页: ${q}`);
+    if (prevId !== null && prevId !== chosen.id) {
+      try {
+        await runInTab(prevId, domSetControlOverlay, [false, ""]);
+      } catch {}
+    }
     await setLockedTabId(chosen.id);
+    await chrome.storage.local.set({ indicatorActive: true });
     await chrome.tabs.update(chosen.id, { active: true });
     if (typeof chosen.windowId === "number") {
       await chrome.windows.update(chosen.windowId, { focused: true });
     }
     try {
+      await runInTab(chosen.id, domSetControlOverlay, [true, "freefall-win 正在控制..."]);
       return await runInTab(chosen.id, domSnapshot);
     } catch {
       return { url: chosen.url || "", title: chosen.title || "", elements: [], text: "(当前页面受浏览器安全限制，无法读取 DOM)" };
+    }
+  }
+  if (method === "set_control_indicator") {
+    const active = Boolean(params?.active);
+    const label = String(params?.label || "freefall-win 正在控制...");
+    await chrome.storage.local.set({ indicatorActive: active });
+    const tab = await resolveTargetTab();
+    if (!tab) return "no_tab";
+    try {
+      return await runInTab(tab.id, domSetControlOverlay, [active, label]);
+    } catch {
+      return "ok";
     }
   }
   if (method === "open_url") {
@@ -271,23 +358,63 @@ async function connectWs() {
 
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.alarms.create("ff_keepalive", { periodInMinutes: 0.4 });
-  await connectWs();
+  await chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (changeInfo.status !== "complete") return;
+  const { selectedTabId = null, indicatorActive = false } = await chrome.storage.local.get(["selectedTabId", "indicatorActive"]);
+  if (indicatorActive && selectedTabId === tabId) {
+    try {
+      await runInTab(tabId, domSetControlOverlay, [true, "freefall-win 正在控制..."]);
+    } catch {}
+  }
+});
+
+connectWs();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
   await chrome.alarms.create("ff_keepalive", { periodInMinutes: 0.4 });
-  await connectWs();
+  await chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (changeInfo.status !== "complete") return;
+  const { selectedTabId = null, indicatorActive = false } = await chrome.storage.local.get(["selectedTabId", "indicatorActive"]);
+  if (indicatorActive && selectedTabId === tabId) {
+    try {
+      await runInTab(tabId, domSetControlOverlay, [true, "freefall-win 正在控制..."]);
+    } catch {}
+  }
+});
+
+connectWs();
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === "ff_keepalive") {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      await connectWs();
+      await chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (changeInfo.status !== "complete") return;
+  const { selectedTabId = null, indicatorActive = false } = await chrome.storage.local.get(["selectedTabId", "indicatorActive"]);
+  if (indicatorActive && selectedTabId === tabId) {
+    try {
+      await runInTab(tabId, domSetControlOverlay, [true, "freefall-win 正在控制..."]);
+    } catch {}
+  }
+});
+
+connectWs();
     } else {
       try {
         ws.send(JSON.stringify({ type: "heartbeat" }));
       } catch {
-        await connectWs();
+        await chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (changeInfo.status !== "complete") return;
+  const { selectedTabId = null, indicatorActive = false } = await chrome.storage.local.get(["selectedTabId", "indicatorActive"]);
+  if (indicatorActive && selectedTabId === tabId) {
+    try {
+      await runInTab(tabId, domSetControlOverlay, [true, "freefall-win 正在控制..."]);
+    } catch {}
+  }
+});
+
+connectWs();
       }
     }
   }
@@ -296,7 +423,17 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     if (msg?.action === "reconnect") {
-      await connectWs();
+      await chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (changeInfo.status !== "complete") return;
+  const { selectedTabId = null, indicatorActive = false } = await chrome.storage.local.get(["selectedTabId", "indicatorActive"]);
+  if (indicatorActive && selectedTabId === tabId) {
+    try {
+      await runInTab(tabId, domSetControlOverlay, [true, "freefall-win 正在控制..."]);
+    } catch {}
+  }
+});
+
+connectWs();
       sendResponse({ ok: true, connected: Boolean(ws && ws.readyState === WebSocket.OPEN) });
       return;
     }
@@ -317,6 +454,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
   })();
   return true;
+});
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (changeInfo.status !== "complete") return;
+  const { selectedTabId = null, indicatorActive = false } = await chrome.storage.local.get(["selectedTabId", "indicatorActive"]);
+  if (indicatorActive && selectedTabId === tabId) {
+    try {
+      await runInTab(tabId, domSetControlOverlay, [true, "freefall-win 正在控制..."]);
+    } catch {}
+  }
 });
 
 connectWs();

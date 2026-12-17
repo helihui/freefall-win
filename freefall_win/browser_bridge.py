@@ -134,6 +134,14 @@ class ExtensionBridge:
     def back(self) -> str:
         return str(self.call("back", timeout=6.0) or "ok")
 
+    def set_control_indicator(self, active: bool, label: str = "freefall-win 正在控制...") -> None:
+        if not self.is_connected():
+            return
+        try:
+            self.call("set_control_indicator", {"active": active, "label": label}, timeout=3.0)
+        except Exception:
+            pass
+
 
 _BRIDGE = ExtensionBridge()
 

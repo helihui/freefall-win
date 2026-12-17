@@ -21,6 +21,7 @@ hold mouse [left|right|middle] | release mouse
 open "name"               (open an app, folder, file path or URL: open "Notepad", open "Downloads", open "https://bing.com")
 locate "description" [double|right]  (precision visual grounder with 2x zoom refinement — prefer over guessing pixels on icons, canvas, games, or apps without #N elements)
 focus_window "name"       (switch directly to an already-open window by title or process name)
+screen "主屏|扩展屏"       (switch capture to primary or extended monitor when working across dual displays)
 clipboard ["text"]        (read clipboard when omitted, or copy text to clipboard)
 wait MS                   (max 10000)
 inspect X Y W H           (zoom into a region; you get it next turn)
@@ -142,7 +143,7 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
                   feedback: list[str], notes: list[str], space: str, mode: str, history: list[str],
                   windows: list[str] | None = None, som: bool = False, plan: str = "", web_state: str = "",
                   utterances: list[str] | None = None, prior_steps: list[str] | None = None,
-                  memories: list[str] | None = None) -> str:
+                  memories: list[str] | None = None, monitors_info: str = "") -> str:
     grid = space == "norm1000"
     lines = [f"{'User asks' if mode == 'guide' else 'Task'}: {task}"]
     if utterances and len(utterances) > 1:
@@ -163,6 +164,8 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
     lines.append(f"Foreground app: {app or 'unknown'}" + (f" — window \"{title[:80]}\"" if title else ""))
     if windows:
         lines.append("Open windows (use focus_window \"...\" to switch): " + " | ".join(windows[:10]))
+    if monitors_info:
+        lines.append("Screens (* = currently captured; use screen \"主屏\" or \"扩展屏\" to inspect another screen): " + monitors_info)
     lines.append(f"Screenshot: {width}x{height} px" + ("; write every X Y on the 0-1000 grid" if grid else "")
                  + ("; colored #N tags on screenshot match the Elements list" if som and elements else ""))
     if cursor is not None:

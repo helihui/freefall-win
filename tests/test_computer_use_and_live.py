@@ -374,3 +374,30 @@ def test_extension_bridge_and_dual_channel_controller(monkeypatch):
 
     stop_ev.set()
     th.join(timeout=1.5)
+
+
+def test_dual_monitor_detection_and_control_indicator(monkeypatch):
+    from freefall_win import win32
+    from freefall_win.browser import _js_control_overlay
+    from freefall_win.commands import parse
+
+    mons = [
+        win32.Monitor(0, r"\\.\DISPLAY1", 0, 0, 1920, 1080, True),
+        win32.Monitor(1, r"\\.\DISPLAY2", 1920, 0, 2560, 1440, False),
+    ]
+    monkeypatch.setattr(win32, "monitors", lambda: mons)
+
+    assert win32.monitor_label(mons[0], mons) == "主屏"
+    assert win32.monitor_label(mons[1], mons) == "扩展屏"
+    assert win32.find_monitor("扩展屏").index == 1
+    assert win32.find_monitor("主屏").index == 0
+    summary = win32.monitor_summary(mons[1])
+    assert "[主屏]" in summary and "*[扩展屏]" in summary
+
+    c = parse('screen "扩展屏"')
+    assert c.verb == "focus_screen" and c.args["target"] == "扩展屏"
+
+    js_on = _js_control_overlay(True, "freefall-win 正在控制...")
+    assert "__ff_control_overlay" in js_on and "freefall-win 正在控制..." in js_on
+    js_off = _js_control_overlay(False, "")
+    assert "el.remove()" in js_off

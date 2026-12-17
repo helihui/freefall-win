@@ -38,6 +38,7 @@ class Observation:
     title: str
     windows: list[str] = field(default_factory=list)
     uia_ms: float = 0.0
+    monitors_info: str = ""
     t: float = field(default_factory=time.monotonic)
 
 
@@ -58,6 +59,7 @@ class Agent:
         self._thread: threading.Thread | None = None
         self.provider = None
         self._web_state = ""
+        self._forced_monitor: win32.Monitor | None = None
         # 未完成指令与排队执行队列：前一条执行中收到新指令 -> 排队快速顺序执行；明确纠偏才打断
         self._queue: list[tuple[str, tuple[int, int] | None]] = []
         self._queue_lock = threading.Lock()
@@ -153,7 +155,7 @@ class Agent:
 
     # ------------------------------------------------------------ 观察
     def observe(self) -> Observation:
-        mon = win32.working_monitor()
+        mon = self._forced_monitor or win32.working_monitor()
         hwnd = win32.foreground_window()
         ours = hwnd and win32.window_pid(hwnd) == __import__("os").getpid()
         clip = (mon.left, mon.top, mon.width, mon.height)
@@ -161,7 +163,7 @@ class Agent:
         is_priv = bool(hwnd and not ours and priv_pats and win32.is_privacy_window(hwnd, priv_pats))
         # 全并行：UIA 元素、窗口列表、截屏同步开工，节省 20~50ms 串行开销
         fut_el = self._pool.submit(uia.elements, hwnd, clip) if (self.s.use_elements and hwnd and not ours and not is_priv) else None
-        fut_wins = self._pool.submit(win32.list_windows, 10)
+        fut_wins = self._pool.submit(win32.list_windows_with_rects, 10)
         t0 = time.perf_counter()
         frame = capture.capture(mon, self.s.image_max)
         if priv_pats:
@@ -171,8 +173,13 @@ class Agent:
         app, title = win32.active_app()
         if hwnd and not ours and app and app != "Freefall" and title:
             self.emit("window", {"hwnd": hwnd, "title": title})
-        wins = [f"{p}: {t}" if p else t for _h, p, t in fut_wins.result()]
-        return Observation(frame, els, hwnd, app, title, wins, uia_ms)
+        mons = win32.monitors()
+        wins = []
+        for _h, p, t, r in fut_wins.result():
+            m_tag = win32.monitor_label(win32.monitor_for_point(r[0] + r[2] // 2, r[1] + r[3] // 2), mons) if len(mons) > 1 else ""
+            base = f"{p}: {t}" if p else t
+            wins.append(f"{base} [{m_tag}]" if m_tag else base)
+        return Observation(frame, els, hwnd, app, title, wins, uia_ms, win32.monitor_summary(mon))
 
     def _fresh_observation(self) -> Observation:
         f = self._prefetch
@@ -246,6 +253,7 @@ class Agent:
                     self._recent_steps.clear()
                     self._start_now(next_job[0], next_job[1])
                 else:
+                    self._forced_monitor = None
                     self.busy = False
                     self.emit("idle", {"ok": record["ok"], "summary": record["summary"]})
                     self._emit_next_suggestions(text, record.get("summary", ""),
@@ -345,7 +353,8 @@ class Agent:
                                 elements=el_lines, held=self.executor.held_keys, confirmed=confirmed,
                                 feedback=feedback, notes=notes, space=space, mode=mode, history=self.history,
                                 windows=ob.windows, som=use_som, plan=plan_text, web_state=self._web_state,
-                                utterances=utterances, prior_steps=prior_steps, memories=memories if turn == 1 else None)
+                                utterances=utterances, prior_steps=prior_steps, memories=memories if turn == 1 else None,
+                                monitors_info=ob.monitors_info)
             feedback = []
             images = [capture.annotate_som(f, ob.elements) if (use_som and ob.elements) else f.jpeg()]
             if zoom is not None:
@@ -635,10 +644,21 @@ class Agent:
             if res == "ok":
                 fg = win32.foreground_window()
                 if fg:
+                    self._forced_monitor = win32.monitor_for_hwnd(fg)
                     self.emit("window", {"hwnd": fg, "title": win32.window_title(fg)})
                 if feedback is not None:
                     feedback.append(f"Window {a['target']!r} is now focused; do not call focus_window again, proceed with the next UI action.")
             return res
+        if v == "focus_screen":
+            m = win32.find_monitor(a["target"])
+            if m is None:
+                return f"error: 未找到屏幕「{a['target']}」"
+            self._forced_monitor = m
+            if not ex.dry:
+                ex.move(m.left + m.width // 2, m.top + m.height // 2)
+            if feedback is not None:
+                feedback.append(f"Switched capture screen to {win32.monitor_label(m)} ({m.width}x{m.height}).")
+            return "ok"
         if v == "clipboard":
             if a["text"] is None:
                 val = win32.clipboard_get()[:1200]
@@ -729,20 +749,25 @@ class Agent:
             return "ok"
         if v == "web_open":
             snap = br.open_url(a["url"])
+            br.set_control_indicator(True, "freefall-win 正在控制...")
             self._web_state = self._fmt_web(snap, br.tabs())
             return "ok"
         if v == "web_read":
             snap = br.snapshot()
+            if snap and snap.get("url"):
+                br.set_control_indicator(True, "freefall-win 正在控制...")
             self._web_state = self._fmt_web(snap, br.tabs())
             if not self._web_state and feedback is not None:
                 feedback.append("No active CDP web page; call web open \"https://...\" first.")
             return "ok"
         if v == "web_click":
+            br.set_control_indicator(True, "freefall-win 正在控制...")
             res = br.click(a["target"])
             if res == "ok":
                 self._web_state = self._fmt_web(br.snapshot(), br.tabs())
             return res
         if v == "web_type":
+            br.set_control_indicator(True, "freefall-win 正在控制...")
             res = br.type_text(a["target"], a["text"], submit=a.get("submit", False), replace=(self.s.input_mode == "replace"))
             if res == "ok":
                 self._web_state = self._fmt_web(br.snapshot(), br.tabs())

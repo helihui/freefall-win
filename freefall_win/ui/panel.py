@@ -217,6 +217,9 @@ class Panel(QWidget):
                 act = menu.addAction(f"{prefix}[{src} #{t['index']}] {title}")
                 tid = f"{t.get('source', 'cdp')}:{t.get('id') or t['index']}"
                 act.triggered.connect(lambda _=False, q=tid: self.tab_selected.emit(q))
+            menu.addSeparator()
+            clr = menu.addAction("关闭网页控制蓝色边框")
+            clr.triggered.connect(lambda: self.tab_selected.emit("__clear_indicator__"))
         menu.exec(self.tab_btn.mapToGlobal(self.tab_btn.rect().bottomLeft()))
 
     def _submit(self):

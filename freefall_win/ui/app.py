@@ -142,10 +142,15 @@ class FreefallApp:
             from ..browser import get_browser
             br = get_browser()
             try:
+                if target == "__clear_indicator__":
+                    br.set_control_indicator(False)
+                    self.b.event.emit("status", {"text": "已关闭网页控制蓝色边框"})
+                    return
                 if target == "__launch__":
                     snap = br.open_url("https://www.baidu.com")
                 else:
                     snap = br.select_tab(target)
+                br.set_control_indicator(True, "freefall-win 正在控制...")
                 self.agent._web_state = self.agent._fmt_web(snap, br.tabs())
                 title = (snap.get("title") or snap.get("url") or "当前标签页")[:28]
                 self.b.event.emit("status", {"text": f"🌐 已锁定标签页：{title}"})
