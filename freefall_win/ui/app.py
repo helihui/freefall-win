@@ -262,6 +262,7 @@ class FreefallApp:
             self.overlay.set_state("idle")
             return
         self.overlay.set_state("thinking", "识别中…")
+        self.agent.prefetch()  # 与语音识别并发刷新一帧最新屏幕与连接池
         s = self.s
 
         def run():

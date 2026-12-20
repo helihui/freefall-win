@@ -30,6 +30,7 @@ class Msg:
     role: str                    # user | assistant
     text: str
     images: list[bytes] = field(default_factory=list)  # JPEG
+    image_detail: str = "high"   # high | low | auto
 
 
 _clients: dict[str, httpx.Client] = {}
@@ -118,7 +119,8 @@ class OpenAIChat(Provider):
         for m in messages:
             if m.images and m.role == "user":
                 parts = [{"type": "text", "text": m.text}]
-                parts += [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + _b64(i), "detail": "high"}}
+                detail = m.image_detail or "high"
+                parts += [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + _b64(i), "detail": detail}}
                           for i in m.images]
                 msgs.append({"role": "user", "content": parts})
             else:
@@ -252,10 +254,17 @@ def make_provider(settings: Settings) -> Provider:
     return OpenAIChat(settings)
 
 
-def lines_from(chunks: Iterator[str]) -> Iterator[str]:
-    """把流式文本切成完整的行：每写完一行就立刻交出去执行。"""
+def lines_from(chunks: Iterator[str], on_first_token=None) -> Iterator[str]:
+    """把流式文本切成完整的行：每写完一行就立刻交出去执行；首字符到达即触发回调。"""
     buf = ""
+    fired = False
     for c in chunks:
+        if not fired and c and on_first_token is not None:
+            fired = True
+            try:
+                on_first_token()
+            except Exception:
+                pass
         buf += c
         while "\n" in buf:
             line, buf = buf.split("\n", 1)

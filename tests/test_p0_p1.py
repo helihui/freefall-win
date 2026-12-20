@@ -201,3 +201,16 @@ def test_dry_run_ask_non_blocking_and_auto_upgrade_at_turn_12(monkeypatch, tmp_p
     monkeypatch.setattr(ag2, "observe", lambda: _fake_ob())
     assert ag2._plan_loop("打开某文件", "background", {"steps": []}) == "完成"
     assert ag2._ledger is not None and turn_idx[0] >= 13
+
+
+def test_static_prompt_cache_and_streaming_first_token():
+    from freefall_win.prompt import system_prompt
+    from freefall_win.providers import lines_from
+
+    p1 = system_prompt("pixels", elements=True, running_apps="a", installed_apps="b")
+    p2 = system_prompt("pixels", elements=True, running_apps="c", installed_apps="d")
+    assert p1 == p2  # 静态 system_prompt 保护服务端 Prefix Cache
+
+    hits = []
+    out = list(lines_from(iter(["say ", '"hi"', "\n", 'done "ok"']), on_first_token=lambda: hits.append(1)))
+    assert hits == [1] and out == ['say "hi"', 'done "ok"']

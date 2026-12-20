@@ -12,7 +12,7 @@ from pathlib import Path
 from .config import data_dir
 
 _LONG_KW = re.compile(
-    r"慢慢做|长任务|仔细核对|依次|逐个|逐篇|逐条|批量|全部|所有|对比|核对|汇总|同步|搬运|整理|填表|报销|采购|交叉|多步|校验|询问|先.*再|然后|前先|后再|并.*保存|决定"
+    r"慢慢做|长任务|仔细核对|依次|逐个|逐篇|逐条|批量|全部|所有|对比|核对|汇总|同步|搬运|整理|填表|报销|采购|交叉|多步|校验|询问"
 )
 _SENSITIVE_RE = re.compile(
     r"(?i)(password|passwd|密码|验证码|pin码|银行卡|cvv|sk-[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|AIza[A-Za-z0-9\-_]{10,}|\b\d{16,19}\b)"

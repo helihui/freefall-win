@@ -404,6 +404,9 @@ class Agent:
             el_lines = [self._fmt_el(e, f, space) for e in ob.elements]
             el_lines = [x for x in el_lines if x]
             use_som = self.s.som_overlay and self.s.effective_format() not in ("gemini-cu", "openai-cu", "anthropic-cu")
+            apps_hint = ""
+            if turn == 1 or any("open" in fb.lower() or "找不到" in fb for fb in feedback):
+                apps_hint = ", ".join(name for name, _aid in installed_apps()[:45])
             ctx = build_context(task=task, width=f.width, height=f.height, turn=turn, max_turns=max_turns,
                                 app=ob.app, title=ob.title, cursor=self._to_space(cur, f, space) if cur else None,
                                 elements=el_lines, held=self.executor.held_keys, confirmed=confirmed,
@@ -412,33 +415,39 @@ class Agent:
                                 utterances=utterances, prior_steps=prior_steps, memories=memories if turn == 1 else None,
                                 monitors_info=ob.monitors_info,
                                 ledger_text=self._ledger.compact() if self._ledger else "",
-                                app_notes=app_notes.get_notes(ob.app))
+                                app_notes=app_notes.get_notes(ob.app),
+                                installed_apps=apps_hint)
             feedback = []
             images = [capture.annotate_som(f, ob.elements) if (use_som and ob.elements) else f.jpeg()]
+            has_zoom = zoom is not None
             if zoom is not None:
                 images.append(zoom)
                 ctx += "\nThe second image is the zoomed region you asked to inspect."
                 zoom = None
             for m in messages:  # 只给最新一轮带图，控制延迟和费用
                 m.images = []
-            messages.append(Msg("user", ctx, images))
+            # 有丰富结构化 UIA/Web 元素且非局部放大时，用 low 细节大幅加速视觉编码
+            detail = "high" if (has_zoom or (len(el_lines) < 5 and not self._web_state)) else "low"
+            messages.append(Msg("user", ctx, images, image_detail=detail))
             messages[:] = messages[-12:]
-            running = win32.running_apps()
-            running_text = "\n".join(f'- {name} | {title[:80]} | {path}' for name, title, path in running[:30]) or "- none"
-            installed_text = "\n".join(f'- {name} | {appid}' for name, appid in installed_apps()[:120]) or "- none"
+            # system_prompt 保持静态以最大化命中服务端 Prefix/Prompt Cache（首 Token 延迟直降 50%+）
             sysp = system_prompt(space, elements=bool(el_lines), guide=mode == "guide",
                                  role=self.s.system_role, rules=self.s.action_rules,
-                                 running_apps=running_text, installed_apps=installed_text,
                                  long_task=bool(self._ledger is not None or long_mode))
 
-            # 生产者：流式读模型输出，逐行入队
+            # 生产者：流式读模型输出，逐行入队；首 Token 到达立即反馈
             q: queue.Queue = queue.Queue()
             raw: list[str] = []
             t_first = [0.0]
 
+            def on_tok():
+                if not t_first[0]:
+                    t_first[0] = time.perf_counter()
+                self.emit("state", {"state": "working", "text": "流式生成并执行中…"})
+
             def produce():
                 try:
-                    for line in lines_from(provider.stream(sysp, messages, stop)):
+                    for line in lines_from(provider.stream(sysp, messages, stop), on_first_token=on_tok):
                         if not t_first[0]:
                             t_first[0] = time.perf_counter()
                         raw.append(line)
@@ -674,7 +683,7 @@ class Agent:
                 empty_turns = 0
             if mode not in ("dry-run", "guide") and not (acted_web and not acted_desktop):
                 self.emit("state", {"state": "working", "text": "等待画面稳定"})
-                capture.wait_settled(win32.working_monitor(), stop=self.stop)
+                capture.wait_settled(win32.working_monitor(), max_s=0.28, stop=self.stop)
         if self._ledger is not None:
             self._ledger.save()
             sc = self._ledger.checkpoint_score()

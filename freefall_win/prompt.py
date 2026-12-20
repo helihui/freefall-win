@@ -128,10 +128,7 @@ def system_prompt(space: str = "pixels", *, elements: bool = False, guide: bool 
     else:
         prompt = _ACT.format(coords=coords) + (_ELEMENTS if elements else "") + _WEB + (_LONG_TASK_NOTE if long_task else "")
     additions = [text.strip() for text in (role, rules) if text and text.strip()]
-    if running_apps or installed_apps:
-        additions.append("Current running desktop apps:\n" + (running_apps or "- none") +
-                         "\nAvailable local apps (name | launch id):\n" + (installed_apps or "- none") +
-                         "\nFor an app task, reuse a matching running app first; otherwise launch the best matching local app by its exact name with open. Use the web only if no suitable local app exists.")
+    additions.append("For an app task, reuse a matching running app via focus_window first; otherwise launch the matching local app via open. Use the web only if no suitable local app exists.")
     return prompt + ("\n\nUser preferences:\n" + "\n".join(additions) if additions else "")
 
 
@@ -169,7 +166,8 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
                   windows: list[str] | None = None, som: bool = False, plan: str = "", web_state: str = "",
                   utterances: list[str] | None = None, prior_steps: list[str] | None = None,
                   memories: list[str] | None = None, monitors_info: str = "",
-                  ledger_text: str = "", app_notes: list[str] | None = None) -> str:
+                  ledger_text: str = "", app_notes: list[str] | None = None,
+                  installed_apps: str = "") -> str:
     grid = space == "norm1000"
     lines = [f"{'User asks' if mode == 'guide' else 'Task'}: {task}"]
     if utterances and len(utterances) > 1:
@@ -194,6 +192,8 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
     lines.append(f"Foreground app: {app or 'unknown'}" + (f" — window \"{title[:80]}\"" if title else ""))
     if windows:
         lines.append("Open windows (use focus_window \"...\" to switch): " + " | ".join(windows[:10]))
+    if installed_apps:
+        lines.append("Installed local apps (use exact name with open): " + installed_apps)
     if monitors_info:
         lines.append("Screens (* = currently captured; use screen \"主屏\" or \"扩展屏\" to inspect another screen): " + monitors_info)
     lines.append(f"Screenshot: {width}x{height} px" + ("; write every X Y on the 0-1000 grid" if grid else "")

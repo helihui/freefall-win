@@ -107,9 +107,10 @@ def test_custom_system_prompt_rules(monkeypatch):
     assert "Desktop helper" in prompt
     assert "Prefer local apps." in prompt
     assert "Click UI before launching commands." in prompt
-    assert "Current running desktop apps:" in prompt
-    assert "notepad.exe | 无标题 | C:\\Windows\\notepad.exe" in prompt
-    assert "记事本 | Microsoft.WindowsNotepad" in prompt
+    assert "Use the web only if no suitable local app exists." in prompt
+    user_ctx = ag.provider.contexts[0]
+    assert "Installed local apps" in user_ctx
+    assert "记事本" in user_ctx
 
 
 def test_norm1000_space(monkeypatch):
