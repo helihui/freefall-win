@@ -607,16 +607,19 @@ class OpenAIRealtimeSession:
         from websockets.asyncio.client import connect
         import sounddevice as sd
 
-        key = get_key("openai")
+        key = get_key(self.s.provider) or get_key("openai")
         if not key:
-            self.agent.emit("error", {"text": "OpenAI Realtime 需要 OpenAI API Key"})
+            self.agent.emit("error", {"text": "OpenAI Realtime 需要 API Key（当前提供方或 OpenAI）"})
             self.active = False
             return
         model = self.s.live_model or self.DEFAULT_MODEL
-        base = "https://api.openai.com/v1"
-        url = base.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": model})
+        base = (self.s.effective_base_url() or "https://api.openai.com/v1").rstrip("/")
+        if self.s.provider not in ("openai", "custom"):
+            base = "https://api.openai.com/v1"
+        ws_base = base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        url = ws_base + "/realtime?" + urlencode({"model": model})
         out = _AudioOut(24000)
-        screen = capture.ScreenStream(max_edge=1024, fps=0.5)
+        screen = capture.ScreenStream(max_edge=896, fps=1.5)
         mic_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=32)
         loop = asyncio.get_running_loop()
         meter = SystemAudioMeter() if self.s.block_system_audio else None
@@ -637,8 +640,9 @@ class OpenAIRealtimeSession:
 
         mic = None
         try:
-            self.agent.emit("state", {"state": "thinking", "text": f"正在连接 OpenAI Realtime ({model})…"})
-            async with connect(url, ssl=ssl.create_default_context(cafile=certifi.where()),
+            self.agent.emit("state", {"state": "thinking", "text": f"正在连接 Realtime 全双工 ({model})…"})
+            ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
+            async with connect(url, ssl=ssl_ctx,
                                additional_headers={"Authorization": f"Bearer {key}", "OpenAI-Beta": "realtime=v1"},
                                max_size=16 << 20) as ws:
                 await ws.send(json.dumps({
@@ -648,7 +652,12 @@ class OpenAIRealtimeSession:
                         "modalities": ["audio", "text"],
                         "input_audio_format": "pcm16",
                         "output_audio_format": "pcm16",
-                        "turn_detection": {"type": "server_vad"},
+                        "turn_detection": {
+                            "type": "server_vad",
+                            "silence_duration_ms": 220,
+                            "prefix_padding_ms": 180,
+                            "create_response": True,
+                        },
                         "tools": [{"type": "function", **t} for t in LIVE_TOOLS],
                     },
                 }))
@@ -675,10 +684,10 @@ class OpenAIRealtimeSession:
                                 "type": "conversation.item.create",
                                 "item": {
                                     "type": "message", "role": "user",
-                                    "content": [{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.b64encode(f.jpeg(70)).decode()}],
+                                    "content": [{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.b64encode(f.jpeg(65)).decode()}],
                                 },
                             }))
-                        await asyncio.sleep(2.5)
+                        await asyncio.sleep(0.75)
 
                 async def recv_loop():
                     while not self._stop.is_set():
