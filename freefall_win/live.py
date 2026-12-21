@@ -612,11 +612,14 @@ class OpenAIRealtimeSession:
             self.agent.emit("error", {"text": "OpenAI Realtime 需要 API Key（当前提供方或 OpenAI）"})
             self.active = False
             return
-        model = self.s.live_model or self.DEFAULT_MODEL
-        base = (self.s.effective_base_url() or "https://api.openai.com/v1").rstrip("/")
-        if self.s.provider not in ("openai", "custom"):
-            base = "https://api.openai.com/v1"
-        ws_base = base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        model = self.s.live_model or ("qwen3.8-omni-flash-realtime" if self.s.provider == "qwen" else self.DEFAULT_MODEL)
+        if self.s.provider == "qwen":
+            ws_base = "wss://dashscope.aliyuncs.com/api-ws/v1"
+        else:
+            base = (self.s.effective_base_url() or "https://api.openai.com/v1").rstrip("/")
+            if self.s.provider not in ("openai", "custom"):
+                base = "https://api.openai.com/v1"
+            ws_base = base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
         url = ws_base + "/realtime?" + urlencode({"model": model})
         out = _AudioOut(24000)
         screen = capture.ScreenStream(max_edge=896, fps=1.5)
