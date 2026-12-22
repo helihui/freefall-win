@@ -771,7 +771,7 @@ class OpenAIRealtimeSession:
                             await ws.send(json.dumps({"type": "response.create"}))
                         elif kind == "error":
                             err_str = str(ev.get("error") or "")
-                            if "Unknown function call id" in err_str or "append image before append audio" in err_str:
+                            if any(k in err_str for k in ("Unknown function call id", "append image before append audio", "rejected function_call_output")):
                                 continue
                             raise RuntimeError(err_str)
 
