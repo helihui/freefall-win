@@ -280,3 +280,58 @@ def test_think_command_and_high_detail_vision(monkeypatch):
     assert ag._plan_loop("打开记事本", "background", {"steps": []}) == "ok"
     assert seen_details == ["high"]
     assert any(k == "step" and "💭 当前界面清晰" in d.get("desc", "") for k, d in events)
+
+
+def test_uia_prioritize_preserves_bottom_input_and_focused():
+    from freefall_win.uia import Element, prioritize_elements
+
+    els = [Element(0, "menuitem", f"Menu{i}", (10 + (i % 10) * 80, 30 + (i // 10) * 24, 60, 20)) for i in range(120)]
+    bottom_edit = Element(0, "edit", "输入框", (100, 900, 600, 40), focused=True)
+    bottom_send = Element(0, "button", "发送", (720, 900, 80, 40))
+    els.extend([bottom_edit, bottom_send])
+
+    res = prioritize_elements(els, limit=80)
+    assert len(res) == 80
+    names = [e.name for e in res]
+    assert "输入框" in names
+    assert "发送" in names
+    focused_els = [e for e in res if e.focused]
+    assert len(focused_els) == 1 and focused_els[0].name == "输入框"
+
+
+def test_prompt_context_sparse_elements_hints_locate():
+    from freefall_win.prompt import build_context
+
+    ctx = build_context(
+        task="点击微信发送按钮", width=1280, height=720, turn=1, max_turns=10,
+        app="WeChat.exe", title="微信", cursor=None, elements=[], held=[],
+        confirmed=[], feedback=[], notes=[], space="norm1000", mode="background", history=[],
+    )
+    assert "locate" in ctx
+    assert "custom-drawn" in ctx
+
+
+def test_fmt_el_marks_focused():
+    from freefall_win.agent import Agent
+    from freefall_win.uia import Element
+
+    s = Settings(provider="demo", mode="background", confirmations=False, workflow_memory=False)
+    ag = Agent(s, lambda k, d: None)
+    ob = _fake_ob()
+    el = Element(3, "edit", "搜索", (100, 100, 200, 40), focused=True)
+    line = ag._fmt_el(el, ob.frame, "norm1000")
+    assert "[FOCUSED]" in line
+    assert '#3 edit "搜索"' in line
+
+
+def test_win32_focus_window_alias(monkeypatch):
+    from freefall_win import win32
+
+    brought = []
+    monkeypatch.setattr(win32, "list_windows", lambda limit=40: [(101, "WeChat.exe", "微信"), (102, "notepad.exe", "无标题 - 记事本")])
+    monkeypatch.setattr(win32, "bring_to_front", lambda hwnd: brought.append(hwnd) or True)
+
+    assert win32.focus_window_by_name("微信") == "微信"
+    assert brought == [101]
+    assert win32.focus_window_by_name("记事本") == "无标题 - 记事本"
+    assert brought == [101, 102]

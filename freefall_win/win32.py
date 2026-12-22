@@ -401,20 +401,40 @@ def get_autostart() -> bool:
         return False
 
 
+_APP_ALIASES = {
+    "微信": ("wechat", "weixin"),
+    "企业微信": ("wxwork",),
+    "钉钉": ("dingtalk",),
+    "飞书": ("feishu", "lark"),
+    "记事本": ("notepad",),
+    "计算器": ("calc", "calculator"),
+    "浏览器": ("chrome", "msedge", "edge", "firefox"),
+    "谷歌浏览器": ("chrome",),
+    "终端": ("windowsterminal", "wt", "cmd", "powershell"),
+    "资源管理器": ("explorer",),
+    "设置": ("systemsettings", "settings"),
+    "画图": ("mspaint",),
+}
+
+
 def focus_window_by_name(query: str) -> str | None:
-    """按窗口标题或进程名模糊切换窗口，返回命中的窗口标题。"""
+    """按窗口标题、进程名或常见中文别名模糊切换窗口，返回命中的窗口标题。"""
     q = query.strip().lower()
     if not q:
         return None
+    candidates = [q, *_APP_ALIASES.get(q, ())]
     wins = list_windows(40)
-    for hwnd, proc, title in wins:
-        if q == title.lower() or q == proc.lower() or q == proc.lower().removesuffix(".exe"):
-            bring_to_front(hwnd)
-            return title
-    for hwnd, proc, title in wins:
-        if q in title.lower() or q in proc.lower():
-            bring_to_front(hwnd)
-            return title
+    for cand in candidates:
+        for hwnd, proc, title in wins:
+            p_low = proc.lower()
+            if cand == title.lower() or cand == p_low or cand == p_low.removesuffix(".exe"):
+                bring_to_front(hwnd)
+                return title
+    for cand in candidates:
+        for hwnd, proc, title in wins:
+            if cand in title.lower() or cand in proc.lower():
+                bring_to_front(hwnd)
+                return title
     return None
 
 

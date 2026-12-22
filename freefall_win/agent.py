@@ -848,7 +848,7 @@ class Agent:
         # 动作前采集局部像素用于即时自验证
         verify = bool(self.s.verify_actions and not ex.dry and pt and v in ("el_press", "el_type", "click"))
         before_patch = capture.grab_patch(*pt) if verify else None
-        before_hwnd = win32.foreground_window() if verify else 0
+        before_hwnd = win32.foreground_window() if (verify or v in ("open", "focus_window")) else 0
 
         self.emit("step", step)
         try:
@@ -870,7 +870,16 @@ class Agent:
                         time.sleep(0.04)
                         changed = capture.patch_changed(before_patch, capture.grab_patch(*pt))
                     if not changed:
-                        feedback.append(f"{cmd.raw}: executed but no visible UI change detected at target")
+                        hint = " — if target is custom-drawn/icon, try locate \"visual description\" or scroll" if v == "click" else ""
+                        feedback.append(f"{cmd.raw}: executed but no visible UI change detected at target{hint}")
+            elif v in ("open", "focus_window") and res == "ok" and not ex.dry:
+                # 等待新窗口真正激活就绪，避免下一轮截屏仍停留在旧窗口或启动动画上
+                deadline = time.perf_counter() + (0.65 if v == "open" else 0.25)
+                while time.perf_counter() < deadline and not self.stop.is_set():
+                    cur_hwnd = win32.foreground_window()
+                    if cur_hwnd and cur_hwnd != before_hwnd:
+                        break
+                    time.sleep(0.04)
         except uia.StaleTarget as e:
             feedback.append(f"{cmd.raw}: stale ({e})")
             res = "stale"
@@ -1153,6 +1162,8 @@ class Agent:
         else:
             x, y = c
         s = f'#{e.id} {e.role} "{e.name}"'
+        if getattr(e, "focused", False):
+            s += " [FOCUSED]"
         if e.password:
             s += " (password)"
         elif e.value:

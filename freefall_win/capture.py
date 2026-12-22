@@ -197,7 +197,7 @@ def annotate_som(frame: Frame, elements: list) -> bytes:
         (0, 170, 210), (168, 85, 247), (234, 88, 12), (22, 163, 74), (219, 39, 119), (37, 99, 235)
     ]
     used_boxes: list[tuple[int, int, int, int]] = []
-    for e in elements[:80]:  # 前 80 个最核心交互控件，避免画面过密
+    for e in elements[:110]:  # 覆盖优先保留后的核心交互控件
         l, t, w, h = e.rect
         p1 = frame.from_screen(l, t)
         p2 = frame.from_screen(l + w - 1, t + h - 1)
@@ -205,8 +205,9 @@ def annotate_som(frame: Frame, elements: list) -> bytes:
             continue
         x1, y1 = p1
         x2, y2 = max(x1 + 2, p2[0]), max(y1 + 2, p2[1])
-        col = palette[e.id % len(palette)]
-        draw.rectangle([x1, y1, x2, y2], outline=(*col, 210), width=1)
+        is_focused = bool(getattr(e, "focused", False))
+        col = (245, 158, 11) if is_focused else palette[e.id % len(palette)]
+        draw.rectangle([x1, y1, x2, y2], outline=(*col, 235 if is_focused else 210), width=2 if is_focused else 1)
         tag = f"#{e.id}"
         tw = len(tag) * 7 + 6
         th = 14

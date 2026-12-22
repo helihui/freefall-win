@@ -328,7 +328,7 @@ def test_extension_bridge_and_dual_channel_controller(monkeypatch):
     def _mock_ext_client():
         async def _run():
             from websockets.asyncio.client import connect
-            async with connect("ws://127.0.0.1:19325") as ws:
+            async with connect("ws://127.0.0.1:19325", proxy=None) as ws:
                 while not stop_ev.is_set():
                     try:
                         raw = await asyncio.wait_for(ws.recv(), timeout=0.1)

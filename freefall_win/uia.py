@@ -14,8 +14,8 @@ from dataclasses import dataclass, field
 ROLES = {
     50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit", 50005: "link",
     50007: "listitem", 50011: "menuitem", 50013: "radio", 50015: "slider", 50016: "spinner",
-    50019: "tab", 50024: "treeitem", 50031: "splitbutton", 50029: "dataitem", 50030: "document",
-    50010: "menubaritem",
+    50019: "tab", 50024: "treeitem", 50025: "custom", 50031: "splitbutton", 50029: "dataitem",
+    50030: "document", 50010: "menubaritem",
 }
 _TEXT_ROLES = {"edit", "combobox", "document"}
 _NAMELESS_OK = _TEXT_ROLES
@@ -23,7 +23,7 @@ _NAMELESS_OK = _TEXT_ROLES
 P_RECT, P_TYPE, P_NAME, P_ENABLED, P_OFFSCREEN, P_PASSWORD, P_VALUE, P_HASKB = (
     30001, 30003, 30005, 30010, 30022, 30019, 30045, 30008)
 
-MAX_ELEMENTS = 80
+MAX_ELEMENTS = 110
 
 
 @dataclass
@@ -35,6 +35,7 @@ class Element:
     value: str = ""
     password: bool = False
     ref: object = field(default=None, repr=False, compare=False)
+    focused: bool = False
 
     @property
     def center(self) -> tuple[int, int]:
@@ -72,7 +73,7 @@ class _UIA:
     def _build(self):
         U, a = self.U, self.auto
         req = a.CreateCacheRequest()
-        for p in (P_RECT, P_TYPE, P_NAME, P_ENABLED, P_PASSWORD, P_VALUE):
+        for p in (P_RECT, P_TYPE, P_NAME, P_ENABLED, P_PASSWORD, P_VALUE, P_HASKB):
             req.AddProperty(p)
         self.req = req
         conds = [a.CreatePropertyCondition(P_TYPE, t) for t in ROLES]
@@ -132,7 +133,14 @@ def _elements_impl(hwnd: int, clip: tuple[int, int, int, int] | None) -> list[El
             name = (el.CachedName or "").strip().replace("\n", " ")
             if not name and role not in _NAMELESS_OK:
                 continue
+            if role == "custom" and (w > 600 or h > 180 or w < 10 or h < 10):
+                continue
             pw = bool(el.CachedIsPassword)
+            focused = False
+            try:
+                focused = bool(el.CachedHasKeyboardFocus)
+            except Exception:
+                focused = False
             value = ""
             if role in _TEXT_ROLES and not pw:
                 try:
@@ -140,20 +148,34 @@ def _elements_impl(hwnd: int, clip: tuple[int, int, int, int] | None) -> list[El
                     value = str(value).strip().replace("\n", " ")
                 except Exception:
                     value = ""
-            out.append(Element(0, role, name[:80], (r.left, r.top, w, h), value[:60], pw, el))
+            out.append(Element(0, role, name[:80], (r.left, r.top, w, h), value[:60], pw, el, focused=focused))
         except Exception:
             continue
-    # 阅读顺序：按行（容差 12px）再按列
-    out.sort(key=lambda e: (e.rect[1] // 12, e.rect[0]))
-    # 去重：同角色同名同位置
+    return prioritize_elements(out, MAX_ELEMENTS)
+
+
+def prioritize_elements(out: list[Element], limit: int = MAX_ELEMENTS) -> list[Element]:
+    """按阅读顺序去重并分层截断：确保焦点控件与底部输入栏/主按钮不被顶部大量菜单项挤掉。"""
+    ordered = sorted(out, key=lambda e: (e.rect[1] // 12, e.rect[0]))
     seen, uniq = set(), []
-    for e in out:
+    for e in ordered:
         k = (e.role, e.name, e.center[0] // 6, e.center[1] // 6)
         if k in seen:
             continue
         seen.add(k)
         uniq.append(e)
-    uniq = uniq[:MAX_ELEMENTS]
+    if len(uniq) > limit:
+        tier1, tier2, tier3 = [], [], []
+        for e in uniq:
+            if e.focused or e.role in _TEXT_ROLES:
+                tier1.append(e)
+            elif e.role in ("button", "splitbutton", "tab", "link", "checkbox", "radio", "slider", "spinner"):
+                tier2.append(e)
+            else:
+                tier3.append(e)
+        picked = (tier1 + tier2 + tier3)[:limit]
+        picked.sort(key=lambda e: (e.rect[1] // 12, e.rect[0]))
+        uniq = picked
     for i, e in enumerate(uniq, 1):
         e.id = i
     return uniq
