@@ -27,22 +27,29 @@ from .voice import (MIC_THRESHOLDS, RATE, Speaker, STTError, SystemAudioMeter,
                     analyze_voice_frame, denoise_pcm, open_mic_stream, transcribe)
 
 LIVE_SYSTEM = (
-    "You are Freefall Live, a real-time voice and screen assistant on Windows. "
-    "You hear the user continuously and see their screen as frames arrive. "
-    "Act immediately with tools when the request is clear. Keep spoken replies brief and in the user's language.\n"
+    "You are Freefall Live, a real-time voice and screen assistant on Windows (like OpenAI Skydive). "
+    "You hear the user continuously and see their screen as frames arrive. Keep spoken replies brief and in the user's language.\n"
+    "CRITICAL ROUTING RULE:\n"
+    "- For ANY multi-step task, opening a website and typing/submitting (e.g. 'open chatgpt.com and type ...'), "
+    "or anything requiring accurate UI/Web visual inspection, login handling, or confirmation: "
+    "ALWAYS call `task(text)` directly so the full SoM Vision + UIA + Web DOM planner handles it end-to-end.\n"
+    "- Use `act(lines)` ONLY for instant 1-step micro-actions (e.g. scroll, press enter, pause, switch tab).\n"
     "Tools:\n"
-    "- act(lines): run Freefall commands, e.g. web open \"https://chatgpt.com\", press ctrl+l, click @\"Search\", "
-    "type \"hello\", press enter, open \"notepad\", focus_window \"Chrome\". "
-    "For browser URLs, ALWAYS prefer `web open \"https://...\"` or `focus_window \"Chrome\"` + `press ctrl+l` instead of click @\"地址栏\".\n"
-    "- find(target): locate a visible UI element by name/description.\n"
-    "- task(text): delegate a complex multi-step task to the full visual planner.\n"
+    "- task(text): delegate desktop/web workflows to the full precision Vision+DOM+UIA planner (handles logins & multi-step automatically).\n"
+    "- act(lines): run instant 1-step commands, e.g. web open \"https://chatgpt.com\", press ctrl+l, click @\"Search\", type \"hello\", press enter.\n"
+    "- find(target): locate visible UI/Web elements.\n"
     "- say(text): display a short bubble on screen."
 )
 
 LIVE_TOOLS = [
     {
+        "name": "task",
+        "description": "ALWAYS use this for opening websites + typing/submitting, multi-step jobs, login walls, or accurate visual UI work.",
+        "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    },
+    {
         "name": "act",
-        "description": "Run Freefall desktop/web command lines (web open \"url\", press ctrl+l, click @\"target\", type \"text\", press enter, open \"app\", focus_window \"title\").",
+        "description": "Run instant 1-step commands ONLY (web open \"url\", press ctrl+l, scroll, press enter). Prefer task() for multi-step.",
         "parameters": {
             "type": "object",
             "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
@@ -51,13 +58,8 @@ LIVE_TOOLS = [
     },
     {
         "name": "find",
-        "description": "Find a visible UI element on the foreground window by its text/name.",
+        "description": "Find visible UI or Web DOM elements on the active window/tab.",
         "parameters": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
-    },
-    {
-        "name": "task",
-        "description": "Delegate a multi-step desktop job to the main visual planner.",
-        "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     },
     {
         "name": "say",
@@ -185,9 +187,12 @@ def _execute_tool(name: str, args: dict, agent: Agent) -> dict:
         q = str(args.get("target", ""))
         ob = agent.observe()
         el = find_element(q, ob.elements)
+        web = agent._web_state[:700] if agent._web_state else ""
         if el is None:
-            return {"found": False, "available": [f"#{e.id} {e.role} {e.name}" for e in ob.elements[:20]]}
-        return {"found": True, "id": f"#{el.id}", "role": el.role, "name": el.name}
+            return {"found": False, "app": ob.app, "title": ob.title,
+                    "available_ui": [f"#{e.id} {e.role} {e.name}" for e in ob.elements[:20]],
+                    "web_state": web}
+        return {"found": True, "id": f"#{el.id}", "role": el.role, "name": el.name, "web_state": web}
     if name == "act":
         raw_lines = args.get("lines") or []
         if isinstance(raw_lines, str):
@@ -195,7 +200,16 @@ def _execute_tool(name: str, args: dict, agent: Agent) -> dict:
         ob = agent.observe()
         resolved = resolve_live_lines([str(x) for x in raw_lines], ob.elements, ob.frame)
         results = agent.run_lines(resolved, task="live")
-        return {"ok": all(r["status"] == "ok" for r in results), "results": results}
+        # 执行后回传最新窗口与 UIA/Web 状态，让 Realtime 模型实时看清结果
+        ob2 = agent.observe()
+        return {
+            "ok": all(r["status"] == "ok" for r in results),
+            "results": results,
+            "app": ob2.app,
+            "title": ob2.title,
+            "ui_elements": [f"#{e.id} {e.role} {e.name}" for e in ob2.elements[:15]],
+            "web_state": agent._web_state[:700] if agent._web_state else "",
+        }
     return {"ok": False, "error": f"unknown tool {name}"}
 
 

@@ -587,6 +587,13 @@ class Agent:
                     else:
                         notes.append(f"用户回答 {q_txt}: {ans}")
                     feedback.append(f"User answered {q_txt!r}: {ans!r}. Proceed accordingly.")
+                    if self._web_state:
+                        try:
+                            from .browser import get_browser
+                            br = get_browser()
+                            self._web_state = self._fmt_web(br.snapshot(), br.tabs())
+                        except Exception:
+                            pass
                     self.emit("step", {"desc": f"你选择/回答了：{ans}", "raw": cmd.raw, "status": "ok"})
                     self.emit("state", {"state": "working", "text": "继续执行"})
                     end_turn = True

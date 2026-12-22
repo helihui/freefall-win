@@ -283,6 +283,9 @@ class FreefallApp:
         if not text:
             self.overlay.set_state("paused", "没听清，再说一次？", hold=1.5)
             return
+        if self.ask_pill.isVisible():
+            self.ask_pill._done(text)
+            return
         # 支持语音直接选择面板上给出的 3 个下一步选项（如“选第一个 / 第二个”）
         idx = intent_fast.parse_choice_index(text)
         if idx is not None and 0 <= idx < len(self.panel.current_suggestions):

@@ -232,3 +232,27 @@ def test_live_address_bar_fallback_and_abort_on_missing():
     # 3. 找不到普通按钮时阻断后续输入，不在桌面乱打字
     res3 = resolve_live_lines(['click @"不存在按钮"', 'type "危险"'], [], None)
     assert res3 == ['say "未找到控件：不存在按钮"']
+
+
+def test_short_task_login_ask_and_resume(monkeypatch):
+    from freefall_win.agent import Agent
+
+    turns = [
+        'ask "请先完成登录，完成后点继续|我已登录，继续"',
+        'done "已输入生成一只猫并提交"',
+    ]
+
+    class FakeP:
+        name = "fake"
+        def stream(self, sysp, msgs, stop):
+            assert "Login handling:" in sysp
+            yield turns.pop(0)
+
+    asked = []
+    s = Settings(provider="demo", mode="background", confirmations=False, workflow_memory=False)
+    ag = Agent(s, lambda k, d: None, ask_fn=lambda q, o: (asked.append(q), "我已登录，继续")[1])
+    monkeypatch.setattr(ag, "_provider", lambda: FakeP())
+    monkeypatch.setattr(ag, "observe", lambda: _fake_ob())
+    out = ag._plan_loop("打开chatgpt.com输入生成一只猫", "background", {"steps": []})
+    assert out == "已输入生成一只猫并提交"
+    assert len(asked) == 1
