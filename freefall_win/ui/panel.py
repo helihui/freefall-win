@@ -22,6 +22,7 @@ class Panel(QWidget):
     mode_changed = Signal(str)
     full_access_toggled = Signal(bool)
     tab_selected = Signal(str)
+    app_selected = Signal(int, str, str)
     settings_clicked = Signal()
     guide_clicked = Signal()
     mic_clicked = Signal()
@@ -103,6 +104,12 @@ class Panel(QWidget):
             "QPushButton:checked { background: rgba(239,68,68,215); border: 1px solid #f87171; color: #fff; font-weight: 600; }"
         )
         self.perm_btn.toggled.connect(self.full_access_toggled)
+        self.app_btn = QPushButton("🎯", objectName="Icon", checkable=True, toolTip="选择并锁定要控制的桌面 PC 应用（如微信），支持 UIA 读取与操作")
+        self.app_btn.setStyleSheet(
+            "QPushButton { padding: 3px 7px; border-radius: 9px; }"
+            "QPushButton:checked { background: rgba(6,182,212,215); border: 1px solid #22d3ee; color: #fff; }"
+        )
+        self.app_btn.clicked.connect(self._open_app_menu)
         self.tab_btn = QPushButton("🌐", objectName="Icon", toolTip="选择要控制的浏览器标签页 (Tab)")
         self.tab_btn.clicked.connect(self._open_tab_menu)
         guide = QPushButton("?", objectName="Icon", toolTip="使用引导教程")
@@ -115,6 +122,7 @@ class Panel(QWidget):
         head.addStretch(1)
         head.addWidget(self.perm_btn)
         head.addWidget(self.live_btn)
+        head.addWidget(self.app_btn)
         head.addWidget(self.tab_btn)
         head.addWidget(guide)
         head.addWidget(gear)
@@ -252,25 +260,119 @@ class Panel(QWidget):
         self.hint.setText(f"{hk} 说话 · Esc×2 急停")
         self.status.setText(f"{s.preset.label}" + (f" · {s.effective_model()}" if s.provider != "demo" else ""))
 
-    def _open_tab_menu(self):
-        from ..browser import get_browser
-        br = get_browser()
-        tabs = br.tabs()
+    def set_locked_app_state(self, hwnd: int, proc: str = "", title: str = ""):
+        self._locked_hwnd = hwnd
+        self.app_btn.blockSignals(True)
+        self.app_btn.setChecked(hwnd > 0)
+        self.app_btn.blockSignals(False)
+        if hwnd > 0:
+            label = (proc or title or "桌面应用").removesuffix(".exe")
+            self.app_btn.setToolTip(f"已锁定 PC 应用：{label}（点击切换或取消）")
+        else:
+            self.app_btn.setToolTip("选择并锁定要控制的桌面 PC 应用（如微信），支持 UIA 读取与操作")
+
+    def _open_app_menu(self):
+        import os
+        cur_hwnd = getattr(self, "_locked_hwnd", 0)
+        self.app_btn.blockSignals(True)
+        self.app_btn.setChecked(cur_hwnd > 0)
+        self.app_btn.blockSignals(False)
         menu = QMenu(self)
+        pick_act = menu.addAction("🎯 准星拾取：点击桌面任意应用窗口即锁定")
+        pick_act.triggered.connect(self._start_window_pick)
+        menu.addSeparator()
+        my_pid = os.getpid()
+        wins = win32.list_windows_with_rects(24)
+        shown = 0
+        for h, proc, title, _r in wins:
+            if win32.window_pid(h) == my_pid:
+                continue
+            label = proc.removesuffix(".exe") if proc else "App"
+            short_t = (title or "")[:28]
+            prefix = "✓ " if h == cur_hwnd else "   "
+            act = menu.addAction(f"{prefix}[{label}] {short_t}")
+            act.triggered.connect(lambda _=False, hh=h, pp=proc, tt=title: self.app_selected.emit(hh, pp, tt))
+            shown += 1
+        if shown == 0:
+            empty = menu.addAction("暂无其他可见桌面窗口")
+            empty.setEnabled(False)
+        if cur_hwnd > 0:
+            menu.addSeparator()
+            unlock = menu.addAction("✕ 取消锁定（恢复全桌面自由控制）")
+            unlock.triggered.connect(lambda: self.app_selected.emit(0, "", ""))
+        menu.exec(self.app_btn.mapToGlobal(self.app_btn.rect().bottomLeft()))
+
+    def _start_window_pick(self):
+        import ctypes, os
+        self.status.setText("🎯 请点击要控制的 PC 应用窗口（按 Esc 取消）…")
+        my_pid = os.getpid()
+        user32 = ctypes.windll.user32
+        # 等待用户先松开菜单点击的左键，再监听下一次左键点击
+        state = {"armed": False, "ticks": 0}
+        timer = QTimer(self)
+        timer.setInterval(25)
+
+        def _poll():
+            state["ticks"] += 1
+            if state["ticks"] > 600:  # 15s 超时自动退出
+                timer.stop()
+                self.status.setText("已取消窗口拾取")
+                return
+            if user32.GetAsyncKeyState(0x1B) & 0x8000:  # Esc
+                timer.stop()
+                self.status.setText("已取消窗口拾取")
+                return
+            ldown = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
+            if not state["armed"]:
+                if not ldown:
+                    state["armed"] = True
+                return
+            if ldown:
+                timer.stop()
+                pt = QCursor.pos()
+                hit = win32.window_from_point(pt.x(), pt.y())
+                if hit and win32.window_pid(hit[0]) != my_pid:
+                    self.app_selected.emit(hit[0], hit[1], hit[2])
+                else:
+                    self.status.setText("未选中外部应用窗口，请重试")
+
+        timer.timeout.connect(_poll)
+        timer.start()
+
+    def _populate_tab_menu(self, menu: QMenu, tabs: list[dict]):
+        menu.clear()
         if not tabs:
             act = menu.addAction("未检测到浏览器 · 点击启动托管浏览器（或加载扩展）")
             act.triggered.connect(lambda: self.tab_selected.emit("__launch__"))
+            return
+        for t in tabs:
+            title = (t.get("title") or t.get("url") or "未命名标签页")[:34]
+            src = "扩展" if t.get("source") == "ext" else "CDP"
+            prefix = "✓ " if t.get("active") else "   "
+            act = menu.addAction(f"{prefix}[{src} #{t['index']}] {title}")
+            tid = f"{t.get('source', 'cdp')}:{t.get('id') or t['index']}"
+            act.triggered.connect(lambda _=False, q=tid: self.tab_selected.emit(q))
+        menu.addSeparator()
+        clr = menu.addAction("关闭网页控制蓝色边框")
+        clr.triggered.connect(lambda: self.tab_selected.emit("__clear_indicator__"))
+
+    def _open_tab_menu(self):
+        from ..browser import get_browser
+        br = get_browser()
+        menu = QMenu(self)
+        cached = br.cached_tabs()
+        if cached:
+            self._populate_tab_menu(menu, cached)
         else:
-            for t in tabs:
-                title = (t.get("title") or t.get("url") or "未命名标签页")[:34]
-                src = "扩展" if t.get("source") == "ext" else "CDP"
-                prefix = "✓ " if t.get("active") else "   "
-                act = menu.addAction(f"{prefix}[{src} #{t['index']}] {title}")
-                tid = f"{t.get('source', 'cdp')}:{t.get('id') or t['index']}"
-                act.triggered.connect(lambda _=False, q=tid: self.tab_selected.emit(q))
-            menu.addSeparator()
-            clr = menu.addAction("关闭网页控制蓝色边框")
-            clr.triggered.connect(lambda: self.tab_selected.emit("__clear_indicator__"))
+            loading = menu.addAction("⏳ 正在快速读取标签页…")
+            loading.setEnabled(False)
+            act = menu.addAction("启动托管浏览器")
+            act.triggered.connect(lambda: self.tab_selected.emit("__launch__"))
+
+        def _on_fresh(tabs: list[dict]):
+            QTimer.singleShot(0, lambda: self._populate_tab_menu(menu, tabs) if menu.isVisible() else None)
+
+        br.refresh_tabs_async(_on_fresh)
         menu.exec(self.tab_btn.mapToGlobal(self.tab_btn.rect().bottomLeft()))
 
     def _submit(self):
@@ -344,6 +446,11 @@ class Panel(QWidget):
         self.activateWindow()
         self.ask.setFocus()
         self.scroll_bottom()
+        try:
+            from ..browser import get_browser
+            get_browser().refresh_tabs_async()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 任务展示
     def start_task(self, text: str, *, continued: bool = False, added: str = ""):

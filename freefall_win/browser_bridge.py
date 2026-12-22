@@ -111,7 +111,7 @@ class ExtensionBridge:
         if not self.is_connected():
             return []
         try:
-            res = self.call("tabs", timeout=3.0) or {}
+            res = self.call("tabs", timeout=0.9) or {}
             return list(res.get("tabs") or [])
         except Exception:
             return []

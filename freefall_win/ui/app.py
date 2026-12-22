@@ -77,6 +77,7 @@ class FreefallApp:
         self.panel.mode_changed.connect(self.set_mode)
         self.panel.full_access_toggled.connect(self.set_full_access)
         self.panel.tab_selected.connect(self.select_browser_tab)
+        self.panel.app_selected.connect(self.select_desktop_app)
         self.panel.settings_clicked.connect(self.open_settings)
         self.panel.guide_clicked.connect(self.open_onboarding)
         self.panel.mic_clicked.connect(lambda: self.overlay.set_state("listening", f"按住 {self.s.ptt_hotkey} 说话", hold=2.5))
@@ -154,15 +155,33 @@ class FreefallApp:
                     return
                 if target == "__launch__":
                     snap = br.open_url("https://www.baidu.com")
+                    br.set_control_indicator(True, "freefall-win 正在控制...")
                 else:
                     snap = br.select_tab(target)
-                br.set_control_indicator(True, "freefall-win 正在控制...")
-                self.agent._web_state = self.agent._fmt_web(snap, br.tabs())
                 title = (snap.get("title") or snap.get("url") or "当前标签页")[:28]
                 self.b.event.emit("status", {"text": f"🌐 已锁定标签页：{title}"})
+                # 异步补齐完整页面快照给 AI，不阻塞前端切换反馈
+                def _fill_state():
+                    try:
+                        full_snap = br.snapshot()
+                        self.agent._web_state = self.agent._fmt_web(full_snap, br.tabs(use_cache=True))
+                    except Exception:
+                        pass
+                threading.Thread(target=_fill_state, daemon=True).start()
             except Exception as e:
                 self.b.event.emit("status", {"text": f"标签页切换失败：{e}"})
         threading.Thread(target=_run, daemon=True).start()
+
+    def select_desktop_app(self, hwnd: int, proc: str, title: str):
+        self.agent.set_locked_app(hwnd, proc, title)
+        self.panel.set_locked_app_state(hwnd, proc, title)
+        if hwnd > 0:
+            win32.bring_to_front(hwnd)
+            label = (proc or title or "桌面应用").removesuffix(".exe")
+            short_t = (title or "")[:24]
+            self.b.event.emit("status", {"text": f"🎯 已锁定 PC 应用：{label}" + (f" · {short_t}" if short_t else "")})
+        else:
+            self.b.event.emit("status", {"text": "已取消桌面应用锁定（恢复全桌面自由控制）"})
 
     def set_full_access(self, on: bool):
         self.s.full_access = bool(on)

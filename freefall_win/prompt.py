@@ -173,7 +173,7 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
                   utterances: list[str] | None = None, prior_steps: list[str] | None = None,
                   memories: list[str] | None = None, monitors_info: str = "",
                   ledger_text: str = "", app_notes: list[str] | None = None,
-                  installed_apps: str = "") -> str:
+                  installed_apps: str = "", locked_app: str = "") -> str:
     grid = space == "norm1000"
     lines = [f"{'User asks' if mode == 'guide' else 'Task'}: {task}"]
     if utterances and len(utterances) > 1:
@@ -200,6 +200,8 @@ def build_context(*, task: str, width: int, height: int, turn: int, max_turns: i
         lines.append("Open windows (use focus_window \"...\" to switch): " + " | ".join(windows[:10]))
     if installed_apps:
         lines.append("Installed local apps (use exact name with open): " + installed_apps)
+    if locked_app:
+        lines.append(f"Locked target PC app (UIA prioritized): {locked_app} — read its content/controls from Elements #N and operate directly inside it.")
     if monitors_info:
         lines.append("Screens (* = currently captured; use screen \"主屏\" or \"扩展屏\" to inspect another screen): " + monitors_info)
     lines.append(f"Screenshot: {width}x{height} px" + ("; write every X Y on the 0-1000 grid" if grid else "")

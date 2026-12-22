@@ -464,3 +464,23 @@ def clipboard_set(text: str) -> bool:
             win32clipboard.CloseClipboard()
     except Exception:
         return False
+
+
+def window_from_point(x: int, y: int) -> tuple[int, str, str] | None:
+    """获取屏幕坐标 (x, y) 所在的最顶层可见应用窗口 (hwnd, proc_name, title)。"""
+    pt = ctypes.wintypes.POINT(int(x), int(y))
+    hwnd = user32.WindowFromPoint(pt)
+    if not hwnd:
+        return None
+    root = user32.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT = 2
+    if not user32.IsWindow(root):
+        return None
+    pid = window_pid(root)
+    proc = _proc_name(pid) if pid else ""
+    n = user32.GetWindowTextLengthW(root)
+    title = ""
+    if n > 0:
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(root, buf, n + 1)
+        title = buf.value.strip()
+    return int(root), proc, title

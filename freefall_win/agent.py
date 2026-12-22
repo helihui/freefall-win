@@ -67,6 +67,7 @@ class Agent:
         self._web_state = ""
         self._web_dirty = False
         self._forced_monitor: win32.Monitor | None = None
+        self._locked_target: tuple[int, str, str] | None = None  # (hwnd, proc, title)
         self._ledger: TaskLedger | None = None
         # 未完成指令与排队执行队列：前一条执行中收到新指令 -> 排队快速顺序执行；明确纠偏才打断
         self._queue: list[tuple[str, tuple[int, int] | None]] = []
@@ -162,9 +163,30 @@ class Agent:
             self.cancel("你连续点击了鼠标左键或按了键盘，已交还控制")
 
     # ------------------------------------------------------------ 观察
+    def set_locked_app(self, hwnd: int, proc: str = "", title: str = "") -> None:
+        if hwnd > 0:
+            self._locked_target = (int(hwnd), proc.strip(), title.strip())
+        else:
+            self._locked_target = None
+
     def observe(self) -> Observation:
         mon = self._forced_monitor or win32.working_monitor()
         hwnd = win32.foreground_window()
+        if self._locked_target:
+            lh, lproc, _ltitle = self._locked_target
+            if lh and win32.user32.IsWindow(lh):
+                if hwnd != lh:
+                    win32.bring_to_front(lh)
+                    hwnd = lh
+            elif lproc:
+                found_title = win32.focus_window_by_name(lproc)
+                if found_title:
+                    hwnd = win32.foreground_window()
+                    self._locked_target = (hwnd, lproc, found_title)
+            if hwnd:
+                r = win32.window_rect(hwnd)
+                if r:
+                    mon = win32.monitor_for_point(r[0] + r[2] // 2, r[1] + r[3] // 2)
         ours = hwnd and win32.window_pid(hwnd) == __import__("os").getpid()
         clip = (mon.left, mon.top, mon.width, mon.height)
         priv_pats = [x.strip() for x in (self.s.privacy_apps or "").split(",") if x.strip()]
@@ -416,7 +438,8 @@ class Agent:
                                 monitors_info=ob.monitors_info,
                                 ledger_text=self._ledger.compact() if self._ledger else "",
                                 app_notes=app_notes.get_notes(ob.app),
-                                installed_apps=apps_hint)
+                                installed_apps=apps_hint,
+                                locked_app=(f"{self._locked_target[1]} — \"{self._locked_target[2][:60]}\"" if self._locked_target else ""))
             feedback = []
             images = [capture.annotate_som(f, ob.elements) if (use_som and ob.elements) else f.jpeg()]
             has_zoom = zoom is not None

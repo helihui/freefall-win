@@ -335,3 +335,48 @@ def test_win32_focus_window_alias(monkeypatch):
     assert brought == [101]
     assert win32.focus_window_by_name("记事本") == "无标题 - 记事本"
     assert brought == [101, 102]
+
+
+def test_browser_tabs_cache_and_fast_select():
+    from freefall_win.browser import BrowserCDP, BrowserController
+
+    class FakeExt:
+        def __init__(self):
+            self.calls = 0
+        def is_connected(self):
+            return True
+        def tabs(self):
+            self.calls += 1
+            return [{"id": "1", "index": 1, "title": "Tab A", "url": "https://a.com", "active": True, "source": "ext"}]
+
+    cdp = BrowserCDP(port=19999)
+    cdp._targets = lambda: []
+    ext = FakeExt()
+    ctrl = BrowserController(cdp=cdp, ext=ext)
+
+    t1 = ctrl.tabs(use_cache=True)
+    t2 = ctrl.tabs(use_cache=True)
+    assert len(t1) == 1 and t2 == t1
+    assert ext.calls == 1  # 第二次命中缓存，零 RPC 阻塞
+    assert ctrl.cached_tabs()[0]["title"] == "Tab A"
+
+
+def test_agent_locked_desktop_app_context():
+    from freefall_win.agent import Agent
+    from freefall_win.prompt import build_context
+
+    s = Settings(provider="demo", mode="background", confirmations=False, workflow_memory=False)
+    ag = Agent(s, lambda k, d: None)
+    ag.set_locked_app(12345, "WeChat.exe", "微信")
+    assert ag._locked_target == (12345, "WeChat.exe", "微信")
+
+    ctx = build_context(
+        task="读取最新消息并回复收到", width=1280, height=720, turn=1, max_turns=10,
+        app="WeChat.exe", title="微信", cursor=None, elements=[], held=[],
+        confirmed=[], feedback=[], notes=[], space="norm1000", mode="background", history=[],
+        locked_app='WeChat.exe — "微信"',
+    )
+    assert "Locked target PC app (UIA prioritized): WeChat.exe" in ctx
+
+    ag.set_locked_app(0)
+    assert ag._locked_target is None

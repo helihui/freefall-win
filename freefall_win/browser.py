@@ -72,6 +72,7 @@ class BrowserCDP:
         self._base = f"http://127.0.0.1:{port}"
         self._lock = threading.Lock()
         self._http = httpx.Client(timeout=5.0, trust_env=False)
+        self._fast_http = httpx.Client(timeout=0.35, trust_env=False)
         self._selected_id: str | None = None
         self._ws_loop: asyncio.AbstractEventLoop | None = None
         self._ws_thread: threading.Thread | None = None
@@ -80,7 +81,7 @@ class BrowserCDP:
 
     def _targets(self) -> list[dict]:
         try:
-            r = self._http.get(f"{self._base}/json/list")
+            r = self._fast_http.get(f"{self._base}/json/list")
             if r.status_code == 200:
                 return [t for t in r.json() if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
         except Exception:
@@ -231,21 +232,35 @@ class BrowserCDP:
             tid = chosen.get("id", "")
             prev_id = self._selected_id
             if prev_id and prev_id != tid:
-                try:
-                    self._eval(_js_control_overlay(False, ""))
-                except Exception:
-                    pass
+                # 清除旧标签页边框放到后台异步执行，不阻塞当前标签切换
+                def _clear_old(old_tid=prev_id):
+                    try:
+                        targets_now = self._normal_targets()
+                        old_t = next((x for x in targets_now if x.get("id") == old_tid), None)
+                        if old_t and old_t.get("webSocketDebuggerUrl"):
+                            loop = self._ensure_ws_loop()
+                            async def _clr():
+                                from websockets.asyncio.client import connect
+                                async with connect(old_t["webSocketDebuggerUrl"], open_timeout=1.0, proxy=None) as ws:
+                                    await ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"expression": _js_control_overlay(False, "")}}))
+                            asyncio.run_coroutine_threadsafe(_clr(), loop)
+                    except Exception:
+                        pass
+                threading.Thread(target=_clear_old, daemon=True).start()
             self._selected_id = tid
             if tid:
                 try:
                     self._http.get(f"{self._base}/json/activate/{tid}")
                 except Exception:
                     pass
-            try:
-                self._eval(_js_control_overlay(True, "freefall-win 正在控制..."))
-            except Exception:
-                pass
-            return self._eval(_JS_SNAPSHOT) or {"url": chosen.get("url", ""), "title": chosen.get("title", ""), "elements": [], "text": ""}
+            # 注入蓝色控制边框放到后台执行，主路径零等待立刻返回标签基本信息
+            def _mark_active():
+                try:
+                    self._eval(_js_control_overlay(True, "freefall-win 正在控制..."))
+                except Exception:
+                    pass
+            threading.Thread(target=_mark_active, daemon=True).start()
+            return {"url": chosen.get("url", ""), "title": chosen.get("title", ""), "elements": [], "text": ""}
 
     def open_url(self, url: str) -> dict:
         if not url.startswith(("http://", "https://", "about:")):
@@ -399,6 +414,9 @@ class BrowserController:
         self.cdp = cdp or BrowserCDP()
         self.ext = ext or get_bridge()
         self._channel: str | None = None  # "cdp" | "ext" | None
+        self._tabs_cache: list[dict] = []
+        self._tabs_cache_t: float = 0.0
+        self._tabs_lock = threading.Lock()
 
     def _pick_channel(self, prefer_launch_cdp: bool = False) -> str | None:
         if self._channel == "ext" and self.ext.is_connected():
@@ -416,15 +434,52 @@ class BrowserController:
             return "cdp"
         return None
 
-    def tabs(self) -> list[dict]:
-        ext_tabs = self.ext.tabs() if self.ext.is_connected() else []
-        cdp_tabs = self.cdp.tabs() if self.cdp.is_running() else []
+    def tabs(self, use_cache: bool = False, max_age: float = 0.8) -> list[dict]:
+        now = time.monotonic()
+        if use_cache and self._tabs_cache and (now - self._tabs_cache_t) <= max_age:
+            return [dict(t) for t in self._tabs_cache]
+        ext_connected = self.ext.is_connected()
+        ext_tabs: list[dict] = []
+        cdp_tabs: list[dict] = []
+        if ext_connected:
+            # 并行拉取扩展和 CDP 标签页，且 CDP 直接调用 tabs() 不再重复请求 is_running()
+            import concurrent.futures as _cf
+            with _cf.ThreadPoolExecutor(max_workers=2) as pool:
+                f_ext = pool.submit(self.ext.tabs)
+                f_cdp = pool.submit(self.cdp.tabs)
+                try:
+                    ext_tabs = f_ext.result(timeout=1.0)
+                except Exception:
+                    ext_tabs = []
+                try:
+                    cdp_tabs = f_cdp.result(timeout=0.5)
+                except Exception:
+                    cdp_tabs = []
+        else:
+            cdp_tabs = self.cdp.tabs()
         merged = ext_tabs + cdp_tabs
-        cur_ch = self._pick_channel(False)
+        cur_ch = self._channel or ("cdp" if cdp_tabs else ("ext" if ext_tabs else None))
         for i, t in enumerate(merged, 1):
             t["index"] = i
             t["active"] = bool(t.get("active")) and (t.get("source") == cur_ch)
+        with self._tabs_lock:
+            self._tabs_cache = [dict(t) for t in merged]
+            self._tabs_cache_t = time.monotonic()
         return merged
+
+    def cached_tabs(self) -> list[dict]:
+        with self._tabs_lock:
+            return [dict(t) for t in self._tabs_cache]
+
+    def refresh_tabs_async(self, on_done=None) -> None:
+        def _run():
+            res = self.tabs(use_cache=False)
+            if on_done:
+                try:
+                    on_done(res)
+                except Exception:
+                    pass
+        threading.Thread(target=_run, daemon=True).start()
 
     def select_tab(self, query: str) -> dict:
         q = (query or "").strip()
