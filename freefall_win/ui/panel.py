@@ -34,18 +34,54 @@ class Panel(QWidget):
         self.prev_hwnd = 0
         self._drag_pos: QPoint | None = None
         self._moved_by_user = False
-        self.setFixedWidth(486)
-        self.setMaximumHeight(548)
+        self.setFixedWidth(380)
+        self.setMaximumHeight(560)
+        self._expanded = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 14)
-        card = QFrame(objectName="Panel")
+        self.card = QFrame(objectName="Panel")
+        self._apply_card_style(live=False, expanded=False)
         sh = QGraphicsDropShadowEffect(blurRadius=30, offset=QPoint(0, 8), color=QColor(0, 0, 0, 150))
-        card.setGraphicsEffect(sh)
-        outer.addWidget(card)
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(10)
+        self.card.setGraphicsEffect(sh)
+        outer.addWidget(self.card)
+        lay = QVBoxLayout(self.card)
+        lay.setContentsMargins(10, 6, 8, 6)
+        lay.setSpacing(0)
+
+        # ---- Skydive 风格极简胶囊输入条（默认只显示这一行，支持自由拖动 + 一键点击麦克风开启 Live）----
+        self.pill_bar = QWidget()
+        pill_lay = QHBoxLayout(self.pill_bar)
+        pill_lay.setContentsMargins(4, 2, 2, 2)
+        pill_lay.setSpacing(6)
+        self.drag_grip = QLabel("⋮⋮")
+        self.drag_grip.setToolTip("按住此处拖动位置")
+        self.drag_grip.setCursor(Qt.OpenHandCursor)
+        self.drag_grip.setStyleSheet("color: #71717a; font-size: 13px; padding: 0 2px;")
+        self.ask = QLineEdit(objectName="Ask", placeholderText="Control computer · 输入或点麦克风")
+        self.ask.setStyleSheet("QLineEdit#Ask { background: transparent; border: none; padding: 6px 4px; font-size: 14px; }")
+        self.ask.returnPressed.connect(self._submit)
+        self.mic = QPushButton("🎙", checkable=True, toolTip="点击一键开启/关闭 Live 实时语音+看屏")
+        self.mic.setFixedSize(34, 34)
+        self.mic.setStyleSheet(
+            "QPushButton { background: rgba(255,255,255,20); border: none; border-radius: 17px; font-size: 15px; padding: 0; }"
+            "QPushButton:hover { background: rgba(255,255,255,34); }"
+            "QPushButton:checked { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #06b6d4, stop:1 #3b82f6); color: #fff; }"
+        )
+        self.mic.toggled.connect(self.live_toggled)
+        self.expand_btn = QPushButton("▾", objectName="Icon", toolTip="展开/收起详细控制面板")
+        self.expand_btn.clicked.connect(lambda: self.set_expanded(not self._expanded))
+        pill_lay.addWidget(self.drag_grip)
+        pill_lay.addWidget(self.ask, 1)
+        pill_lay.addWidget(self.mic)
+        pill_lay.addWidget(self.expand_btn)
+        lay.addWidget(self.pill_bar)
+
+        # ---- 可折叠详细控制抽屉（点击 ▾ 展开）----
+        self.drawer = QWidget()
+        dlay = QVBoxLayout(self.drawer)
+        dlay.setContentsMargins(6, 10, 8, 8)
+        dlay.setSpacing(10)
 
         head = QHBoxLayout()
         head.setSpacing(5)
@@ -73,7 +109,7 @@ class Panel(QWidget):
         guide.clicked.connect(self.guide_clicked)
         gear = QPushButton("⚙", objectName="Icon", toolTip="设置")
         gear.clicked.connect(self.settings_clicked)
-        close = QPushButton("✕", objectName="Icon", toolTip="收起 (Esc)")
+        close = QPushButton("✕", objectName="Icon", toolTip="隐藏面板 (Esc)")
         close.clicked.connect(self.hide)
         head.addWidget(self.title)
         head.addStretch(1)
@@ -83,22 +119,14 @@ class Panel(QWidget):
         head.addWidget(guide)
         head.addWidget(gear)
         head.addWidget(close)
-        lay.addLayout(head)
+        dlay.addLayout(head)
 
-        row = QHBoxLayout()
-        self.ask = QLineEdit(objectName="Ask", placeholderText="说出或输入你的指令…")
-        self.ask.returnPressed.connect(self._submit)
-        self.mic = QPushButton("🎙", objectName="Icon", toolTip="按住热键说话更方便")
-        self.mic.clicked.connect(self.mic_clicked)
-        row.addWidget(self.ask, 1)
-        row.addWidget(self.mic)
-        lay.addLayout(row)
         meta = QHBoxLayout()
         meta.setSpacing(8)
         self.hint = QLabel("", objectName="Muted")
         meta.addWidget(self.status, 1)
         meta.addWidget(self.hint)
-        lay.addLayout(meta)
+        dlay.addLayout(meta)
 
         # 下一步意图建议胶囊（最多 3 个，点击立刻执行；也可直接打字或语音选择）
         self.sug_box = QWidget()
@@ -118,7 +146,7 @@ class Panel(QWidget):
             self.sug_lay.addWidget(b)
             self.sug_btns.append(b)
         self.sug_box.hide()
-        lay.addWidget(self.sug_box)
+        dlay.addWidget(self.sug_box)
 
         seg = QFrame(objectName="SegBox")
         sl = QHBoxLayout(seg)
@@ -132,7 +160,7 @@ class Panel(QWidget):
             self.group.addButton(b)
             sl.addWidget(b)
             self.mode_buttons[key] = b
-        lay.addWidget(seg)
+        dlay.addWidget(seg)
 
         trow = QHBoxLayout()
         self.task = QLabel("最近的任务", objectName="Task")
@@ -143,17 +171,20 @@ class Panel(QWidget):
         self.stop.hide()
         trow.addWidget(self.task, 1)
         trow.addWidget(self.stop)
-        lay.addLayout(trow)
+        dlay.addLayout(trow)
         self.steps = QListWidget()
-        self.steps.setFixedHeight(220)
+        self.steps.setFixedHeight(200)
         self.steps.setWordWrap(True)
         self.steps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.steps.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.steps.verticalScrollBar().rangeChanged.connect(lambda _min, _max: self._on_scroll_range(_max))
         self._stick_bottom = True
-        lay.addWidget(self.steps)
+        dlay.addWidget(self.steps)
         self.timing = QLabel("", objectName="Muted")
-        lay.addWidget(self.timing)
+        dlay.addWidget(self.timing)
+
+        self.drawer.hide()
+        lay.addWidget(self.drawer)
 
         QShortcut(QKeySequence("Escape"), self, activated=self.hide)
         self.current_suggestions: list[str] = []
@@ -182,13 +213,30 @@ class Panel(QWidget):
             QTimer.singleShot(80, lambda: self.submitted.emit(txt))
 
     # ------------------------------------------------------------
+    def _apply_card_style(self, *, live: bool, expanded: bool):
+        r = "18px" if expanded else "25px"
+        border = "1.5px solid #22d3ee" if live else "1.5px solid rgba(56,189,248,0.82)"
+        self.card.setStyleSheet(f"#Panel {{ background: rgba(24,24,30,242); border: {border}; border-radius: {r}; }}")
+
+    def set_expanded(self, expanded: bool):
+        self._expanded = bool(expanded)
+        self.drawer.setVisible(self._expanded)
+        self.expand_btn.setText("▴" if self._expanded else "▾")
+        self.setFixedWidth(486 if self._expanded else 380)
+        self._apply_card_style(live=self.mic.isChecked(), expanded=self._expanded)
+        self.adjustSize()
+        self._clamp_to_screen()
+
     def set_live_state(self, on: bool):
-        self.live_btn.blockSignals(True)
-        self.live_btn.setChecked(on)
+        for btn in (self.live_btn, self.mic):
+            btn.blockSignals(True)
+            btn.setChecked(on)
+            btn.blockSignals(False)
         self.live_btn.setText("● Live 中" if on else "● Live")
         self.live_btn.adjustSize()
         self.live_btn.updateGeometry()
-        self.live_btn.blockSignals(False)
+        self.ask.setPlaceholderText("Live 实时聆听中，直接说话…" if on else "Control computer · 输入或点麦克风")
+        self._apply_card_style(live=on, expanded=self._expanded)
 
     def apply_settings(self, s: Settings):
         self.s = s
@@ -248,9 +296,8 @@ class Panel(QWidget):
 
     def mouseMoveEvent(self, e):
         if self._drag_pos is not None and (e.buttons() & Qt.LeftButton):
-            # 拖动中保持紧凑尺寸，不让跨屏 DPI 事件撑大窗口
-            if self.height() > 540:
-                self.resize(460, 520)
+            if self.height() > 560:
+                self.resize(self.width(), 540)
             self.move(e.globalPosition().toPoint() - self._drag_pos)
             self._moved_by_user = True
             e.accept()
@@ -264,15 +311,15 @@ class Panel(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        if self.height() > 540:
+        if self.height() > 560:
             QTimer.singleShot(0, self._clamp_to_screen)
 
     def _clamp_to_screen(self):
         scr = QGuiApplication.screenAt(self.frameGeometry().center()) or QGuiApplication.primaryScreen()
         g = scr.availableGeometry()
-        max_h = min(540, g.height() - 16)
+        max_h = min(560, g.height() - 16)
         if self.height() > max_h:
-            self.resize(460, max_h)
+            self.resize(self.width(), max_h)
         x = max(g.left(), min(g.right() - self.width(), self.x()))
         y = max(g.top(), min(g.bottom() - self.height(), self.y()))
         if x != self.x() or y != self.y():
