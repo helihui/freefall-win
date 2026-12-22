@@ -31,8 +31,9 @@ LIVE_SYSTEM = (
     "You hear the user continuously and see their screen as frames arrive. "
     "Act immediately with tools when the request is clear. Keep spoken replies brief and in the user's language.\n"
     "Tools:\n"
-    "- act(lines): run Freefall commands, e.g. click @\"Search\", type \"hello\", press enter, open \"notepad\", "
-    "focus_window \"Chrome\", scroll 640 360 0 300. Prefer @\"element name\" instead of guessing coordinates.\n"
+    "- act(lines): run Freefall commands, e.g. web open \"https://chatgpt.com\", press ctrl+l, click @\"Search\", "
+    "type \"hello\", press enter, open \"notepad\", focus_window \"Chrome\". "
+    "For browser URLs, ALWAYS prefer `web open \"https://...\"` or `focus_window \"Chrome\"` + `press ctrl+l` instead of click @\"地址栏\".\n"
     "- find(target): locate a visible UI element by name/description.\n"
     "- task(text): delegate a complex multi-step task to the full visual planner.\n"
     "- say(text): display a short bubble on screen."
@@ -41,7 +42,7 @@ LIVE_SYSTEM = (
 LIVE_TOOLS = [
     {
         "name": "act",
-        "description": "Run Freefall desktop command lines (click @\"target\", type \"text\", press ctrl+t, open \"app\", focus_window \"title\").",
+        "description": "Run Freefall desktop/web command lines (web open \"url\", press ctrl+l, click @\"target\", type \"text\", press enter, open \"app\", focus_window \"title\").",
         "parameters": {
             "type": "object",
             "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
@@ -95,14 +96,24 @@ def is_filler_speech(text: str) -> bool:
     return bool(_FILLER_WORDS.match(t))
 
 
+_EL_SYNONYMS = {
+    "地址栏": ("地址", "address", "omnibox", "url", "search bar", "搜索栏"),
+    "address bar": ("地址", "address", "omnibox", "url"),
+    "搜索框": ("搜索", "search", "query", "find"),
+    "输入框": ("输入", "input", "edit", "textbox", "prompt", "message"),
+    "发送": ("send", "submit", "提交"),
+}
+
+
 def find_element(query: str, elements: list[uia.Element]) -> uia.Element | None:
-    """在 UIA 元素表中按名称/角色模糊查找最匹配的控件。"""
+    """在 UIA 元素表中按名称/角色模糊查找最匹配的控件（支持常见中英文控件名同义词）。"""
     q = query.strip().lower()
     if not q or not elements:
         return None
     best = None
     best_score = 0
     tokens = [t for t in re.split(r"[\s,，]+", q) if t]
+    syns = _EL_SYNONYMS.get(q, ())
     for e in elements:
         name = e.name.lower()
         role = e.role.lower()
@@ -114,6 +125,8 @@ def find_element(query: str, elements: list[uia.Element]) -> uia.Element | None:
             score = 90 - min(40, abs(len(name) - len(q)))
         elif name and name in q:
             score = 70
+        elif syns and any(s in hay for s in syns):
+            score = 65
         elif tokens:
             hits = sum(1 for t in tokens if t in hay)
             if hits:
@@ -125,7 +138,7 @@ def find_element(query: str, elements: list[uia.Element]) -> uia.Element | None:
 
 
 def resolve_live_lines(lines: list[str], elements: list[uia.Element], frame: capture.Frame | None) -> list[str]:
-    """把 Live 模型写的 `click @"搜索"` 解析为 `press #N` 或截图像素坐标。"""
+    """把 Live 模型写的 `click @"搜索"` 解析为 `press #N` 或截图像素坐标；地址栏找不到时自动降级 Ctrl+L。"""
     out = []
     for line in lines:
         m = _AT_REF.search(line)
@@ -135,8 +148,12 @@ def resolve_live_lines(lines: list[str], elements: list[uia.Element], frame: cap
         target = m.group(1) or m.group(2) or ""
         el = find_element(target, elements)
         if el is None:
+            low_t = target.lower()
+            if any(k in low_t for k in ("地址", "address", "url", "omnibox")):
+                out.append("press ctrl+l")
+                continue
             out.append(f'say "未找到控件：{target}"')
-            continue
+            break  # 找不到目标控件时停止后续依赖焦点的输入/回车，避免在桌面乱打字
         low = line.strip().lower()
         if low.startswith("click ") and frame is not None:
             out.append(f"press #{el.id}")

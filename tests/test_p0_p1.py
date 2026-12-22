@@ -214,3 +214,21 @@ def test_static_prompt_cache_and_streaming_first_token():
     hits = []
     out = list(lines_from(iter(["say ", '"hi"', "\n", 'done "ok"']), on_first_token=lambda: hits.append(1)))
     assert hits == [1] and out == ['say "hi"', 'done "ok"']
+
+
+def test_live_address_bar_fallback_and_abort_on_missing():
+    from freefall_win.live import resolve_live_lines
+    from freefall_win.uia import Element
+
+    # 1. Chrome 英文地址栏通过同义词命中
+    els = [Element(id=3, role="edit", name="Address and search bar", rect=(100, 50, 400, 30))]
+    res1 = resolve_live_lines(['click @"地址栏"', 'type "chatgpt.com"'], els, None)
+    assert res1 == ["press #3", 'type "chatgpt.com"']
+
+    # 2. 找不到地址栏时自动降级 Ctrl+L
+    res2 = resolve_live_lines(['click @"地址栏"', 'type "chatgpt.com"'], [], None)
+    assert res2 == ["press ctrl+l", 'type "chatgpt.com"']
+
+    # 3. 找不到普通按钮时阻断后续输入，不在桌面乱打字
+    res3 = resolve_live_lines(['click @"不存在按钮"', 'type "危险"'], [], None)
+    assert res3 == ['say "未找到控件：不存在按钮"']
