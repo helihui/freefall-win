@@ -240,7 +240,7 @@ def parse(line: str) -> Command | None:
     elif verb in ("inspect", "zoom", "highlight"):
         verb = "highlight" if verb == "highlight" else "inspect"
         a["x"], a["y"], a["w"], a["h"] = _nums(rest, 4)
-    elif verb in ("say", "note", "done", "todo", "check", "goal", "constraint"):
+    elif verb in ("say", "note", "done", "todo", "check", "goal", "constraint", "think"):
         a["text"] = _text(rest) if rest else ""
     elif verb == "item":
         if not rest:
@@ -387,6 +387,8 @@ def describe(cmd: Command, elements: dict | None = None) -> str:
         return f"完成待办：{a['text']}"
     if v == "ask":
         return f"向用户确认：{a['question']}"
+    if v == "think":
+        return f"💭 {a['text']}"
     if v == "goal":
         return f"设定目标：{a['text']}"
     if v == "constraint":

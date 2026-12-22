@@ -256,3 +256,27 @@ def test_short_task_login_ask_and_resume(monkeypatch):
     out = ag._plan_loop("打开chatgpt.com输入生成一只猫", "background", {"steps": []})
     assert out == "已输入生成一只猫并提交"
     assert len(asked) == 1
+
+
+def test_think_command_and_high_detail_vision(monkeypatch):
+    from freefall_win.agent import Agent
+
+    c = parse('think "遇到登录弹窗，先点击 Log in"')
+    assert c.verb == "think" and "登录弹窗" in c.args["text"]
+
+    events = []
+    seen_details = []
+
+    class FakeP:
+        name = "fake"
+        def stream(self, sysp, msgs, stop):
+            seen_details.append(msgs[-1].image_detail)
+            yield 'think "当前界面清晰，直接完成"\ndone "ok"'
+
+    s = Settings(provider="demo", mode="background", confirmations=False, workflow_memory=False)
+    ag = Agent(s, lambda k, d: events.append((k, d)))
+    monkeypatch.setattr(ag, "_provider", lambda: FakeP())
+    monkeypatch.setattr(ag, "observe", lambda: _fake_ob())
+    assert ag._plan_loop("打开记事本", "background", {"steps": []}) == "ok"
+    assert seen_details == ["high"]
+    assert any(k == "step" and "💭 当前界面清晰" in d.get("desc", "") for k, d in events)

@@ -99,7 +99,7 @@ class Settings:
     verify_done: bool = True        # 长任务 done 前是否过独立验证门
     ask_enabled: bool = True        # 是否允许模型向用户提问（关闭则退回 say+blocked）
     task_budget_minutes: int = 30   # 长任务墙钟预算（分钟），超限暂停并汇报部分进度
-    image_max: int = 896
+    image_max: int = 1280
     use_elements: bool = True
     som_overlay: bool = True        # Set-of-Mark：在发给模型的截图副本上画 #N 编号，大幅提升点击准确率
     intent_planning: bool = True    # 执行前先用 AI 理解用户口语并拆解步骤

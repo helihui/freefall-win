@@ -426,8 +426,8 @@ class Agent:
                 zoom = None
             for m in messages:  # 只给最新一轮带图，控制延迟和费用
                 m.images = []
-            # 有丰富结构化 UIA/Web 元素且非局部放大时，用 low 细节大幅加速视觉编码
-            detail = "high" if (has_zoom or (len(el_lines) < 5 and not self._web_state)) else "low"
+            # 保持高清视觉（high），仅在已有完整网页 DOM (w1..wN) 且无需看图找位置时用 auto
+            detail = "auto" if (not has_zoom and self._web_state and "w5" in self._web_state) else "high"
             messages.append(Msg("user", ctx, images, image_detail=detail))
             messages[:] = messages[-12:]
             # system_prompt 保持静态以最大化命中服务端 Prefix/Prompt Cache（首 Token 延迟直降 50%+）
@@ -499,6 +499,11 @@ class Agent:
                     w, h = self._to_px(cmd.args["w"], cmd.args["h"], f, space)
                     zoom = self._zoom(f, x, y, w, h)
                     confirmed.append(cmd.raw)
+                    continue
+                if cmd.verb == "think":
+                    t_txt = cmd.args["text"]
+                    if t_txt:
+                        self.emit("step", {"desc": f"💭 {t_txt}", "raw": cmd.raw, "status": "info"})
                     continue
                 if cmd.verb == "note":
                     nt = cmd.args["text"]
@@ -617,7 +622,10 @@ class Agent:
             if raw_text and raw_text == last_turn_raw:
                 repeat_turns += 1
                 if repeat_turns >= 1:
-                    feedback.append(f"You already ran {raw_text!r} with no progress. Do NOT repeat the same command; inspect the current screenshot and try a different action or finish.")
+                    feedback.append(
+                        f"You repeated {raw_text!r} with no progress. STOP repeating: "
+                        "check for blocking popups/login walls, scroll/web scroll down, use `locate \"target\"` for visual click, or switch desktop ↔ web."
+                    )
             else:
                 last_turn_raw = raw_text
                 repeat_turns = 0

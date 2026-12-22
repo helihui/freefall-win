@@ -254,14 +254,17 @@ class BrowserCDP:
             if not self.ensure_running(url):
                 raise RuntimeError("未找到本机 Chrome 或 Edge 浏览器")
             self._send_cdp("Page.navigate", {"url": url})
-            for _ in range(40):
-                time.sleep(0.06)
+            snap = {"url": url, "title": "", "elements": [], "text": ""}
+            for _ in range(45):
+                time.sleep(0.08)
                 try:
                     if self._eval("document.readyState") in ("interactive", "complete"):
-                        break
+                        snap = self._eval(_JS_SNAPSHOT) or snap
+                        if len(snap.get("elements") or []) >= 2 or len(snap.get("text") or "") >= 80:
+                            break
                 except Exception:
                     pass
-            return self._eval(_JS_SNAPSHOT) or {"url": url, "title": "", "elements": [], "text": ""}
+            return snap
 
     def snapshot(self) -> dict:
         with self._lock:
