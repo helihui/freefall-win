@@ -673,22 +673,23 @@ class OpenAIRealtimeSession:
                 mic = open_mic_stream(self.s.mic_device, 24000, 100, mic_cb)
                 self.agent.emit("state", {"state": "listening", "text": "OpenAI Realtime 已连接，直接说话"})
 
-                audio_sent = asyncio.Event()
+                turn_has_audio = [False]
 
                 async def send_audio():
                     while not self._stop.is_set():
                         try:
                             pcm = await asyncio.wait_for(mic_q.get(), timeout=0.2)
                             await ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode()}))
-                            audio_sent.set()
+                            turn_has_audio[0] = True
                         except asyncio.TimeoutError:
                             continue
 
                 async def send_screen():
-                    if is_qwen:
-                        await audio_sent.wait()
                     last_t = 0.0
                     while not self._stop.is_set():
+                        if is_qwen and (not turn_has_audio[0] or out.playing):
+                            await asyncio.sleep(0.25)
+                            continue
                         f = screen.latest(max_age=3.0)
                         if f is not None and f.t > last_t:
                             last_t = f.t
@@ -697,6 +698,8 @@ class OpenAIRealtimeSession:
                                 jpg = f.jpeg(42)
                             b64 = base64.b64encode(jpg).decode()
                             if is_qwen:
+                                if not turn_has_audio[0] or out.playing:
+                                    continue
                                 await ws.send(json.dumps({
                                     "type": "input_image_buffer.append",
                                     "image": b64,
@@ -723,6 +726,9 @@ class OpenAIRealtimeSession:
                             out.push(base64.b64decode(ev["delta"]))
                         elif kind == "input_audio_buffer.speech_started":
                             out.clear()
+                        elif kind in ("input_audio_buffer.committed", "input_audio_buffer.speech_stopped",
+                                      "input_audio_buffer.cleared", "response.created"):
+                            turn_has_audio[0] = False
                         elif kind == "response.function_call_arguments.done":
                             try:
                                 args = json.loads(ev.get("arguments") or "{}")
