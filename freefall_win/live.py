@@ -613,6 +613,8 @@ class OpenAIRealtimeSession:
             self.active = False
             return
         model = self.s.live_model or ("qwen3.8-omni-flash-realtime" if self.s.provider == "qwen" else self.DEFAULT_MODEL)
+        ws_base = ""
+        is_qwen = self.s.provider == "qwen" or "qwen" in model.lower()
         if self.s.provider == "qwen":
             ws_base = "wss://dashscope.aliyuncs.com/api-ws/v1"
         else:
@@ -620,6 +622,8 @@ class OpenAIRealtimeSession:
             if self.s.provider not in ("openai", "custom"):
                 base = "https://api.openai.com/v1"
             ws_base = base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        if "dashscope" in ws_base:
+            is_qwen = True
         url = ws_base + "/realtime?" + urlencode({"model": model})
         out = _AudioOut(24000)
         screen = capture.ScreenStream(max_edge=896, fps=1.5)
@@ -669,28 +673,43 @@ class OpenAIRealtimeSession:
                 mic = open_mic_stream(self.s.mic_device, 24000, 100, mic_cb)
                 self.agent.emit("state", {"state": "listening", "text": "OpenAI Realtime 已连接，直接说话"})
 
+                audio_sent = asyncio.Event()
+
                 async def send_audio():
                     while not self._stop.is_set():
                         try:
                             pcm = await asyncio.wait_for(mic_q.get(), timeout=0.2)
                             await ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode()}))
+                            audio_sent.set()
                         except asyncio.TimeoutError:
                             continue
 
                 async def send_screen():
+                    if is_qwen:
+                        await audio_sent.wait()
                     last_t = 0.0
                     while not self._stop.is_set():
                         f = screen.latest(max_age=3.0)
                         if f is not None and f.t > last_t:
                             last_t = f.t
-                            await ws.send(json.dumps({
-                                "type": "conversation.item.create",
-                                "item": {
-                                    "type": "message", "role": "user",
-                                    "content": [{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.b64encode(f.jpeg(65)).decode()}],
-                                },
-                            }))
-                        await asyncio.sleep(0.75)
+                            jpg = f.jpeg(60)
+                            if is_qwen and len(jpg) > 180_000:
+                                jpg = f.jpeg(42)
+                            b64 = base64.b64encode(jpg).decode()
+                            if is_qwen:
+                                await ws.send(json.dumps({
+                                    "type": "input_image_buffer.append",
+                                    "image": b64,
+                                }))
+                            else:
+                                await ws.send(json.dumps({
+                                    "type": "conversation.item.create",
+                                    "item": {
+                                        "type": "message", "role": "user",
+                                        "content": [{"type": "input_image", "image_url": "data:image/jpeg;base64," + b64}],
+                                    },
+                                }))
+                        await asyncio.sleep(1.0 if is_qwen else 0.75)
 
                 async def recv_loop():
                     while not self._stop.is_set():
