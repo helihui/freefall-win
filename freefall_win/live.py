@@ -732,6 +732,7 @@ class OpenAIRealtimeSession:
                         await asyncio.sleep(1.0 if is_qwen else 0.75)
 
                 async def recv_loop():
+                    pending_calls: list[tuple[str, asyncio.Task]] = []
                     while not self._stop.is_set():
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=0.5)
@@ -743,22 +744,36 @@ class OpenAIRealtimeSession:
                             out.push(base64.b64decode(ev["delta"]))
                         elif kind == "input_audio_buffer.speech_started":
                             out.clear()
+                            pending_calls.clear()
                         elif kind in ("input_audio_buffer.committed", "input_audio_buffer.speech_stopped",
                                       "input_audio_buffer.cleared", "response.created"):
                             turn_has_audio[0] = False
                         elif kind == "response.function_call_arguments.done":
+                            cid = ev.get("call_id") or ev.get("item_id") or ""
                             try:
                                 args = json.loads(ev.get("arguments") or "{}")
                             except ValueError:
                                 args = {}
-                            res = await asyncio.to_thread(_execute_tool, ev.get("name", ""), args, self.agent)
-                            await ws.send(json.dumps({
-                                "type": "conversation.item.create",
-                                "item": {"type": "function_call_output", "call_id": ev.get("call_id", ""), "output": json.dumps(res, ensure_ascii=False)},
-                            }))
+                            task = asyncio.create_task(asyncio.to_thread(_execute_tool, ev.get("name", ""), args, self.agent))
+                            pending_calls.append((cid, task))
+                        elif kind == "response.done" and pending_calls:
+                            calls = pending_calls[:]
+                            pending_calls.clear()
+                            for cid, task in calls:
+                                try:
+                                    res = await task
+                                except Exception as ex:  # noqa: BLE001
+                                    res = {"ok": False, "error": str(ex)}
+                                await ws.send(json.dumps({
+                                    "type": "conversation.item.create",
+                                    "item": {"type": "function_call_output", "call_id": cid, "output": json.dumps(res, ensure_ascii=False)},
+                                }))
                             await ws.send(json.dumps({"type": "response.create"}))
                         elif kind == "error":
-                            raise RuntimeError(str(ev.get("error")))
+                            err_str = str(ev.get("error") or "")
+                            if "Unknown function call id" in err_str or "append image before append audio" in err_str:
+                                continue
+                            raise RuntimeError(err_str)
 
                 tasks = [asyncio.create_task(send_audio()), asyncio.create_task(send_screen()), asyncio.create_task(recv_loop())]
                 try:
