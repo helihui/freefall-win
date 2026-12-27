@@ -57,6 +57,10 @@ class SettingsDialog(QDialog):
             ("gemini-cu", "Gemini Computer Use (原生桌面工具)"),
             ("anthropic", "Anthropic Messages"),
             ("anthropic-cu", "Anthropic Computer Use (computer_20250124)"),
+            ("cli-codex", "Codex CLI (本机订阅会话)"),
+            ("cli-claude", "Claude Code CLI (本机订阅会话)"),
+            ("cli-gemini", "Gemini CLI (本机订阅会话)"),
+            ("cli-opencode", "OpenCode CLI (本机订阅会话)"),
         ]:
             self.fmt.addItem(lbl, k)
         self.space = QComboBox()
@@ -356,8 +360,11 @@ class SettingsDialog(QDialog):
         self.key.setEnabled(p.needs_key or pid == "custom")
         saved = config.get_key(pid) if (p.needs_key or pid == "custom") else ""
         self.key.setPlaceholderText((f"已保存 {config.mask_key(saved)}（留空不修改）" if saved else "粘贴 API Key")
-                                    if p.needs_key or pid == "custom" else "无需 Key")
-        self.base.setPlaceholderText(p.base_url or "必填：例如 https://api.example.com/v1")
+                                    if p.needs_key or pid == "custom" else
+                                    ("复用本机已登录 CLI 订阅会话（无需 Key）" if p.format.startswith("cli-") else "无需 Key"))
+        self.base.setPlaceholderText(
+            "无需填写（调用本机 CLI）" if p.format.startswith("cli-") else (p.base_url or "必填：例如 https://api.example.com/v1")
+        )
         if pid != self.s.provider:
             self.base.clear()
 
@@ -425,7 +432,7 @@ class SettingsDialog(QDialog):
             self._test_done(f"✕ 无法保存 Key 到凭据管理器：{e}")
             return
         key = config.get_key(s.provider)
-        used = f"Key {config.mask_key(key)}" if key else "未设置 Key"
+        used = "本机 CLI 会话" if s.effective_format().startswith("cli-") else (f"Key {config.mask_key(key)}" if key else "未设置 Key")
         self.test_out.setText(f"测试中…（{used}）")
         self.test_btn.setEnabled(False)
 

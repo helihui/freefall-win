@@ -238,6 +238,9 @@ def make_provider(settings: Settings) -> Provider:
     fmt = settings.effective_format()
     if fmt == "demo":
         return Demo(settings)
+    if fmt.startswith("cli-"):
+        from freefall_win.providers.cli_runner import CLIProvider
+        return CLIProvider(settings)
     if fmt == "gemini-cu":
         from freefall_win.providers.computer_use import GeminiComputerUse
         return GeminiComputerUse(settings)

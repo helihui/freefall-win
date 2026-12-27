@@ -408,3 +408,41 @@ def test_semantic_wait_for_and_gone_commands():
     c2 = parse('wait gone "加载中" 3000')
     assert c2.verb == "wait" and c2.args["cond"] == "gone" and c2.args["ms"] == 3000
     assert "等待消失" in describe(c2)
+
+
+def test_cli_provider_routing_and_stream(monkeypatch, tmp_path):
+    import io, threading
+    from freefall_win.providers import cli_runner
+    from freefall_win.providers.llm import make_provider
+
+    s = Settings(provider="codex-cli")
+    p = make_provider(s)
+    assert isinstance(p, cli_runner.CLIProvider)
+    assert p.fmt == "cli-codex"
+
+    img_p = tmp_path / "shot.jpg"
+    img_p.write_bytes(b"fakejpg")
+    cmd, stdin_txt = p._build_command(["codex.cmd"], "hello task", [img_p])
+    assert "exec" in cmd and "--skip-git-repo-check" in cmd and "-i" in cmd and cmd[-1] == "-"
+    assert stdin_txt == "hello task"
+
+    # 验证 Claude stream-json 解析与 markdown 围栏过滤
+    cp = make_provider(Settings(provider="claude-cli"))
+    assert cp._parse_stream_line('{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"done \\"ok\\""}}}') == 'done "ok"'
+    assert cp._parse_stream_line("```") == ""
+
+    # 验证流式执行与临时截图清理
+    class FakeProc:
+        def __init__(self, *a, **kw):
+            self.stdin = io.StringIO()
+            self.stdout = io.StringIO('say "ok"\ndone "cli ok"\n')
+            self.stderr = io.StringIO("")
+        def wait(self, timeout=None):
+            return 0
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(cli_runner, "find_cli_executable", lambda _name: ["codex.cmd"])
+    monkeypatch.setattr(cli_runner.subprocess, "Popen", FakeProc)
+    out = list(p.stream("sys", [Msg("user", "task", [b"\xff\xd8\xff"])], threading.Event()))
+    assert out == ['say "ok"\n', 'done "cli ok"\n']
