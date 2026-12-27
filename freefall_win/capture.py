@@ -281,3 +281,50 @@ class ScreenStream:
                 pass
             dt = time.perf_counter() - t0
             self._stop.wait(max(0.05, self.interval - dt))
+
+
+# ---------------------------------------------------------------- 96x54 分块 CV 状态变化监测（借鉴 BUADive）
+
+_CV_W, _CV_H = 96, 54
+_TILE_COLS, _TILE_ROWS = 8, 6  # 48 tiles (12x9 px each)
+
+
+def compute_cv_arrays(luma: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """给定 (54, 96) uint8 亮度图，计算快速水平/垂直梯度边缘图。"""
+    luma_i = luma.astype(np.int16)
+    edges = np.zeros_like(luma_i)
+    edges[:, 1:] += np.abs(luma_i[:, 1:] - luma_i[:, :-1])
+    edges[1:, :] += np.abs(luma_i[1:, :] - luma_i[:-1, :])
+    return luma_i, np.clip(edges >> 1, 0, 255)
+
+
+def grab_cv_frame(monitor: win32.Monitor | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+    """抓取当前显示器并下采样到 96x54 亮度+边缘矩阵（<3ms），用于全局 UI 变化感知。"""
+    try:
+        mon = monitor or win32.working_monitor()
+        shot = _sct().grab({"left": mon.left, "top": mon.top, "width": mon.width, "height": mon.height})
+        a = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
+        ys = np.linspace(0, shot.height - 1, _CV_H, dtype=np.intp)
+        xs = np.linspace(0, shot.width - 1, _CV_W, dtype=np.intp)
+        sub = a[np.ix_(ys, xs)]
+        # Rec.601 integer luma: (77*R + 150*G + 29*B) >> 8
+        luma = ((77 * sub[:, :, 2].astype(np.uint16) + 150 * sub[:, :, 1].astype(np.uint16) + 29 * sub[:, :, 0].astype(np.uint16)) >> 8).astype(np.uint8)
+        return compute_cv_arrays(luma)
+    except Exception:
+        return None
+
+
+def cv_diff(before: tuple[np.ndarray, np.ndarray] | None, after: tuple[np.ndarray, np.ndarray] | None) -> dict:
+    """比对两帧 96x54 (luma, edges)，返回 global_mad / edge_mad / changed_tiles / changed。"""
+    if before is None or after is None or before[0].shape != after[0].shape:
+        return {"global_mad": 0.0, "edge_mad": 0.0, "changed_tiles": 0, "changed": True}
+    dl = np.abs(after[0] - before[0])
+    de = np.abs(after[1] - before[1])
+    global_mad = float(np.mean(dl))
+    edge_mad = float(np.mean(de))
+    tiles = dl.reshape(_TILE_ROWS, _CV_H // _TILE_ROWS, _TILE_COLS, _CV_W // _TILE_COLS)
+    tile_mads = np.mean(tiles, axis=(1, 3))
+    changed_tiles = int(np.sum(tile_mads >= 6.0))
+    max_tile = float(np.max(tile_mads))
+    changed = changed_tiles >= 2 or global_mad >= 3.2 or edge_mad >= 4.0 or max_tile >= 14.0
+    return {"global_mad": global_mad, "edge_mad": edge_mad, "changed_tiles": changed_tiles, "changed": changed}

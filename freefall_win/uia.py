@@ -105,14 +105,70 @@ def warmup() -> None:
         pass
 
 
+# ---------------------------------------------------------------- Chromium / Electron / WebView2 唤醒
+_woken_hwnds: set[int] = set()
+_WOKEN_MAX = 128
+
+
+def wake_chromium_accessibility(hwnd: int) -> bool:
+    """向 Chromium/Electron/WebView2 窗口发送屏幕阅读器蜜罐 WM_GETOBJECT(1)，无需重启即可唤醒完整 UIA 树。"""
+    if not hwnd or hwnd in _woken_hwnds:
+        return False
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        user32 = ctypes.windll.user32
+        buf = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(hwnd, buf, 128)
+        cls_name = buf.value or ""
+        is_chromium = any(k in cls_name for k in ("Chrome_WidgetWin", "Chrome_RenderWidgetHostHWND", "WebView", "Electron"))
+        if not is_chromium:
+            # 进程名兜底检查（如 Code.exe / msedge.exe / WeChat / Notion 等）
+            from . import win32
+            pid = win32.window_pid(hwnd)
+            proc = (win32._proc_name(pid) if pid else "").lower()
+            is_chromium = any(k in proc for k in ("chrome", "msedge", "brave", "electron", "code", "cursor", "discord", "slack", "notion", "obsidian", "wechat", "weixin"))
+        if not is_chromium:
+            return False
+
+        def _ping(h: int):
+            res = ctypes.c_size_t(0)
+            # LPARAM(1): Chromium screen-reader honeypot; LPARAM(-4): OBJID_CLIENT
+            user32.SendMessageTimeoutW(h, 0x003D, 0, 1, 0x0002, 40, ctypes.byref(res))
+            user32.SendMessageTimeoutW(h, 0x003D, 0, -4, 0x0002, 40, ctypes.byref(res))
+
+        _ping(hwnd)
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+        def _enum_cb(ch, _lp):
+            cbuf = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(ch, cbuf, 128)
+            cn = cbuf.value or ""
+            if "Chrome_RenderWidgetHostHWND" in cn or "WebView" in cn or "Intermediate D3D Window" in cn:
+                _ping(ch)
+            return True
+
+        user32.EnumChildWindows(hwnd, WNDENUMPROC(_enum_cb), 0)
+        if len(_woken_hwnds) >= _WOKEN_MAX:
+            _woken_hwnds.clear()
+        _woken_hwnds.add(hwnd)
+        return True
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------- 元素表
 
 def _elements_impl(hwnd: int, clip: tuple[int, int, int, int] | None) -> list[Element]:
     u = _get()
     if not u.ok or not hwnd:
         return []
+    newly_woken = wake_chromium_accessibility(hwnd)
     root = u.auto.ElementFromHandle(hwnd)
     found = root.FindAllBuildCache(4, u.cond, u.req)  # TreeScope_Descendants
+    if newly_woken and found.Length <= 2:
+        time.sleep(0.04)
+        found = root.FindAllBuildCache(4, u.cond, u.req)
     out: list[Element] = []
     n = found.Length
     for i in range(n):

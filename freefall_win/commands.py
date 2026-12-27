@@ -188,7 +188,14 @@ def parse(line: str) -> Command | None:
             a["key"] = nk
     elif verb in ("wait", "sleep"):
         verb = "wait"
-        a["ms"] = max(0, min(MAX_WAIT_MS, int(_nums(rest, 1)[0])))
+        if rest and _s(rest[0]).lower() in ("for", "gone"):
+            a["cond"] = _s(rest[0]).lower()
+            if len(rest) < 2:
+                raise ParseError(f"wait {a['cond']} 需要目标文本")
+            a["target"] = _s(rest[1])
+            a["ms"] = max(200, min(MAX_WAIT_MS, int(_nums(rest[2:], 1)[0]))) if len(rest) > 2 else 8000
+        else:
+            a["ms"] = max(0, min(MAX_WAIT_MS, int(_nums(rest, 1)[0])))
     elif verb == "open":
         a["target"] = _text(rest)
     elif verb in ("focus_window", "switch", "window"):
@@ -408,6 +415,10 @@ def describe(cmd: Command, elements: dict | None = None) -> str:
     if v == "verdict":
         return f"{'✓ 复核通过' if a['passed'] else '✕ 复核未过'} #{a['ref']}" + (f"：{a['detail'][:30]}" if a.get("detail") else "")
     if v == "wait":
+        if a.get("cond") == "for":
+            return f"等待出现「{a['target']}」"
+        if a.get("cond") == "gone":
+            return f"等待消失「{a['target']}」"
         return f"等待 {a['ms']}ms"
     if v == "hold":
         return f"按住 {a['key']}"

@@ -380,3 +380,31 @@ def test_agent_locked_desktop_app_context():
 
     ag.set_locked_app(0)
     assert ag._locked_target is None
+
+
+def test_cv_diff_detects_remote_tile_change():
+    import numpy as np
+    from freefall_win.capture import compute_cv_arrays, cv_diff
+
+    base = np.full((54, 96), 40, dtype=np.uint8)
+    f1 = compute_cv_arrays(base)
+    assert cv_diff(f1, compute_cv_arrays(base.copy()))["changed"] is False
+
+    # 模拟屏幕右下角 2 个以上 tile 出现弹窗变化
+    changed_img = base.copy()
+    changed_img[36:54, 72:96] = 220
+    res = cv_diff(f1, compute_cv_arrays(changed_img))
+    assert res["changed"] is True
+    assert res["changed_tiles"] >= 2
+
+
+def test_semantic_wait_for_and_gone_commands():
+    from freefall_win.commands import describe
+
+    c1 = parse('wait for "发送|完成"')
+    assert c1.verb == "wait" and c1.args["cond"] == "for" and c1.args["target"] == "发送|完成"
+    assert "等待出现" in describe(c1)
+
+    c2 = parse('wait gone "加载中" 3000')
+    assert c2.verb == "wait" and c2.args["cond"] == "gone" and c2.args["ms"] == 3000
+    assert "等待消失" in describe(c2)

@@ -800,7 +800,27 @@ class Agent:
             confirmed.append(cmd.raw)
             return "ok"
         if v == "wait":
-            self.stop.wait(a["ms"] / 1000)
+            cond = a.get("cond")
+            if cond in ("for", "gone") and not ex.dry:
+                terms = [t.strip().lower() for t in (a.get("target") or "").split("|") if t.strip()]
+                deadline = time.perf_counter() + a["ms"] / 1000
+                self.emit("state", {"state": "working", "text": desc})
+                matched = False
+                while time.perf_counter() < deadline and not self.stop.is_set():
+                    cur_hwnd = win32.foreground_window()
+                    cur_els = uia.elements(cur_hwnd) if cur_hwnd else []
+                    blob = " ".join(f"{e.name} {e.value}".lower() for e in cur_els)
+                    has_any = any(t in blob for t in terms)
+                    if (cond == "for" and has_any) or (cond == "gone" and not has_any):
+                        matched = True
+                        break
+                    self.stop.wait(0.09)
+                if matched:
+                    feedback.append(f"{cmd.raw}: condition satisfied")
+                else:
+                    feedback.append(f"{cmd.raw}: timed out after {a['ms']}ms")
+            else:
+                self.stop.wait(a["ms"] / 1000)
             confirmed.append(cmd.raw)
             return "ok"
         if v in INK:
@@ -868,9 +888,10 @@ class Agent:
         self.emit("state", {"state": "working", "text": desc})
         if pt:
             self.emit("target", {"x": pt[0], "y": pt[1], "label": desc})
-        # 动作前采集局部像素用于即时自验证
+        # 动作前采集局部像素与全屏 96x54 CV 矩阵用于即时自验证
         verify = bool(self.s.verify_actions and not ex.dry and pt and v in ("el_press", "el_type", "click"))
         before_patch = capture.grab_patch(*pt) if verify else None
+        before_cv = capture.grab_cv_frame(self._forced_monitor or win32.working_monitor()) if verify else None
         before_hwnd = win32.foreground_window() if (verify or v in ("open", "focus_window")) else 0
 
         self.emit("step", step)
@@ -881,6 +902,11 @@ class Agent:
                 time.sleep(0.035)
                 after_patch = capture.grab_patch(*pt)
                 changed = (win32.foreground_window() != before_hwnd) or capture.patch_changed(before_patch, after_patch)
+                if not changed and before_cv is not None:
+                    cv_res = capture.cv_diff(before_cv, capture.grab_cv_frame(self._forced_monitor or win32.working_monitor()))
+                    if cv_res.get("changed"):
+                        changed = True
+                        feedback.append(f"[CV: screen changed ({cv_res['changed_tiles']}/48 tiles)]")
                 if not changed:
                     if v == "el_press" and el is not None:
                         ex.click(*el.center)
