@@ -24,8 +24,8 @@ freefall = "freefall_win.cli:main"
 [project.gui-scripts]
 freefall-gui = "freefall_win.ui.app:main"
 
-[tool.setuptools]
-packages = ["freefall_win", "freefall_win.ui"]
+[tool.setuptools.packages.find]
+include = ["freefall_win*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

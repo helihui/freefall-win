@@ -10,9 +10,11 @@ import json
 import sys
 import threading
 
-from . import APP_NAME, __version__, capture, win32
-from .agent import Agent
-from .config import Settings
+from freefall_win.desktop import capture
+from freefall_win.desktop import win32
+from .. import APP_NAME, __version__
+from freefall_win.agent.loop import Agent
+from freefall_win.core.config import Settings
 
 TOOLS = [
     {
@@ -136,7 +138,7 @@ class MCPServer:
                     priv = self.s.private_app.strip().lower()
                     if not any(b in priv for b in ("chrome", "edge", "firefox", "browser")):
                         return self._ok(mid, {"isError": True, "content": [{"type": "text", "text": f"Private mode active: only {self.s.private_app} allowed"}]})
-                from .browser import get_browser
+                from freefall_win.browser.cdp import get_browser
                 op = args.get("op", "read")
                 br = get_browser()
                 if op == "tabs":

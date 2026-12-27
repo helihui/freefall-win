@@ -10,7 +10,7 @@ import re
 import time
 from pathlib import Path
 
-from .config import data_dir
+from freefall_win.core.config import data_dir
 
 MAX_MEMORIES = 100
 

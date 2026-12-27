@@ -1,16 +1,16 @@
 """P0（TaskLedger / 验证门 / ask / 双档）与 P1（Private 白名单 / AppNotes / MCP 确认 / 脱敏 / 评测集）测试。"""
 from __future__ import annotations
 
-from freefall_win.capture import Frame
-from freefall_win.commands import parse
-from freefall_win.config import Settings, redact_secrets
-from freefall_win.ledger import TaskLedger, is_long_task
-from freefall_win.providers import Msg
+from freefall_win.desktop.capture import Frame
+from freefall_win.agent.commands import parse
+from freefall_win.core.config import Settings, redact_secrets
+from freefall_win.core.ledger import TaskLedger, is_long_task
+from freefall_win.providers.llm import Msg
 
 
 def _fake_ob(app="notepad.exe", title="无标题 - 记事本"):
     from PIL import Image
-    from freefall_win.agent import Observation
+    from freefall_win.agent.loop import Observation
     f = Frame(Image.new("RGB", (1280, 720)), 0, 0, 1280, 720, 1.0)
     return Observation(f, [], 123, app, title, [], 1.0)
 
@@ -44,8 +44,8 @@ def test_parse_todo_check_ask():
 
 
 def test_long_task_verification_gate_and_ask(monkeypatch, tmp_path):
-    from freefall_win import ledger as _lg
-    from freefall_win.agent import Agent
+    from freefall_win.core import ledger as _lg
+    from freefall_win.agent.loop import Agent
 
     monkeypatch.setattr(_lg, "tasks_dir", lambda: tmp_path)
 
@@ -84,7 +84,7 @@ def test_long_task_verification_gate_and_ask(monkeypatch, tmp_path):
 
 
 def test_app_notes_and_secret_redaction(tmp_path, monkeypatch):
-    from freefall_win import app_notes
+    from freefall_win.core import app_notes
     monkeypatch.setattr(app_notes, "_notes_file", lambda: tmp_path / "app_notes.json")
 
     for i in range(7):
@@ -100,8 +100,8 @@ def test_app_notes_and_secret_redaction(tmp_path, monkeypatch):
 
 
 def test_mcp_private_mode_and_confirm_gate(monkeypatch):
-    from freefall_win import win32
-    from freefall_win.mcp_server import MCPServer
+    from freefall_win.desktop import win32
+    from freefall_win.agent.mcp_server import MCPServer
 
     srv = MCPServer(live=True, confirm=lambda desc, reason: False)
     srv.s.private_app = "notepad"
@@ -122,7 +122,7 @@ def test_osworld_win_bench_baseline():
 
 
 def test_ledger_full_protocol_persistence_and_deterministic_checks(tmp_path, monkeypatch):
-    from freefall_win import ledger as _lg
+    from freefall_win.core import ledger as _lg
 
     monkeypatch.setattr(_lg, "tasks_dir", lambda: tmp_path)
 
@@ -164,8 +164,8 @@ def test_ledger_full_protocol_persistence_and_deterministic_checks(tmp_path, mon
 
 
 def test_dry_run_ask_non_blocking_and_auto_upgrade_at_turn_12(monkeypatch, tmp_path):
-    from freefall_win import ledger as _lg
-    from freefall_win.agent import Agent
+    from freefall_win.core import ledger as _lg
+    from freefall_win.agent.loop import Agent
 
     monkeypatch.setattr(_lg, "tasks_dir", lambda: tmp_path)
 
@@ -204,8 +204,8 @@ def test_dry_run_ask_non_blocking_and_auto_upgrade_at_turn_12(monkeypatch, tmp_p
 
 
 def test_static_prompt_cache_and_streaming_first_token():
-    from freefall_win.prompt import system_prompt
-    from freefall_win.providers import lines_from
+    from freefall_win.agent.prompt import system_prompt
+    from freefall_win.providers.llm import lines_from
 
     p1 = system_prompt("pixels", elements=True, running_apps="a", installed_apps="b")
     p2 = system_prompt("pixels", elements=True, running_apps="c", installed_apps="d")
@@ -217,8 +217,8 @@ def test_static_prompt_cache_and_streaming_first_token():
 
 
 def test_live_address_bar_fallback_and_abort_on_missing():
-    from freefall_win.live import resolve_live_lines
-    from freefall_win.uia import Element
+    from freefall_win.voice.live import resolve_live_lines
+    from freefall_win.desktop.uia import Element
 
     # 1. Chrome 英文地址栏通过同义词命中
     els = [Element(id=3, role="edit", name="Address and search bar", rect=(100, 50, 400, 30))]
@@ -235,7 +235,7 @@ def test_live_address_bar_fallback_and_abort_on_missing():
 
 
 def test_short_task_login_ask_and_resume(monkeypatch):
-    from freefall_win.agent import Agent
+    from freefall_win.agent.loop import Agent
 
     turns = [
         'ask "请先完成登录，完成后点继续|我已登录，继续"',
@@ -259,7 +259,7 @@ def test_short_task_login_ask_and_resume(monkeypatch):
 
 
 def test_think_command_and_high_detail_vision(monkeypatch):
-    from freefall_win.agent import Agent
+    from freefall_win.agent.loop import Agent
 
     c = parse('think "遇到登录弹窗，先点击 Log in"')
     assert c.verb == "think" and "登录弹窗" in c.args["text"]
@@ -283,7 +283,7 @@ def test_think_command_and_high_detail_vision(monkeypatch):
 
 
 def test_uia_prioritize_preserves_bottom_input_and_focused():
-    from freefall_win.uia import Element, prioritize_elements
+    from freefall_win.desktop.uia import Element, prioritize_elements
 
     els = [Element(0, "menuitem", f"Menu{i}", (10 + (i % 10) * 80, 30 + (i // 10) * 24, 60, 20)) for i in range(120)]
     bottom_edit = Element(0, "edit", "输入框", (100, 900, 600, 40), focused=True)
@@ -300,7 +300,7 @@ def test_uia_prioritize_preserves_bottom_input_and_focused():
 
 
 def test_prompt_context_sparse_elements_hints_locate():
-    from freefall_win.prompt import build_context
+    from freefall_win.agent.prompt import build_context
 
     ctx = build_context(
         task="点击微信发送按钮", width=1280, height=720, turn=1, max_turns=10,
@@ -312,8 +312,8 @@ def test_prompt_context_sparse_elements_hints_locate():
 
 
 def test_fmt_el_marks_focused():
-    from freefall_win.agent import Agent
-    from freefall_win.uia import Element
+    from freefall_win.agent.loop import Agent
+    from freefall_win.desktop.uia import Element
 
     s = Settings(provider="demo", mode="background", confirmations=False, workflow_memory=False)
     ag = Agent(s, lambda k, d: None)
@@ -325,7 +325,7 @@ def test_fmt_el_marks_focused():
 
 
 def test_win32_focus_window_alias(monkeypatch):
-    from freefall_win import win32
+    from freefall_win.desktop import win32
 
     brought = []
     monkeypatch.setattr(win32, "list_windows", lambda limit=40: [(101, "WeChat.exe", "微信"), (102, "notepad.exe", "无标题 - 记事本")])
@@ -338,7 +338,7 @@ def test_win32_focus_window_alias(monkeypatch):
 
 
 def test_browser_tabs_cache_and_fast_select():
-    from freefall_win.browser import BrowserCDP, BrowserController
+    from freefall_win.browser.cdp import BrowserCDP, BrowserController
 
     class FakeExt:
         def __init__(self):
@@ -362,8 +362,8 @@ def test_browser_tabs_cache_and_fast_select():
 
 
 def test_agent_locked_desktop_app_context():
-    from freefall_win.agent import Agent
-    from freefall_win.prompt import build_context
+    from freefall_win.agent.loop import Agent
+    from freefall_win.agent.prompt import build_context
 
     s = Settings(provider="demo", mode="background", confirmations=False, workflow_memory=False)
     ag = Agent(s, lambda k, d: None)
@@ -384,7 +384,7 @@ def test_agent_locked_desktop_app_context():
 
 def test_cv_diff_detects_remote_tile_change():
     import numpy as np
-    from freefall_win.capture import compute_cv_arrays, cv_diff
+    from freefall_win.desktop.capture import compute_cv_arrays, cv_diff
 
     base = np.full((54, 96), 40, dtype=np.uint8)
     f1 = compute_cv_arrays(base)
@@ -399,7 +399,7 @@ def test_cv_diff_detects_remote_tile_change():
 
 
 def test_semantic_wait_for_and_gone_commands():
-    from freefall_win.commands import describe
+    from freefall_win.agent.commands import describe
 
     c1 = parse('wait for "发送|完成"')
     assert c1.verb == "wait" and c1.args["cond"] == "for" and c1.args["target"] == "发送|完成"

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .config import data_dir
+from freefall_win.core.config import data_dir
 
 MAX_NOTES_PER_APP = 5
 

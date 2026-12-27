@@ -4,9 +4,9 @@ import threading
 
 import httpx
 
-from freefall_win import providers
-from freefall_win.config import Settings
-from freefall_win.providers import Msg, lines_from, make_provider
+from freefall_win.providers import llm as providers
+from freefall_win.core.config import Settings
+from freefall_win.providers.llm import Msg, lines_from, make_provider
 
 
 def _install(base: str, handler):

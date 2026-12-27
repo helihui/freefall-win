@@ -8,8 +8,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 sys.path.insert(0, os.path.abspath("."))
 from PySide6.QtWidgets import QApplication
 
-from freefall_win import config, providers
-from freefall_win.config import Settings
+from freefall_win.core import config
+from freefall_win.providers import llm as providers
+from freefall_win.core.config import Settings
 
 store = {}
 config.set_key = lambda p, k: store.__setitem__(p, k)

@@ -5,10 +5,15 @@ import threading
 import httpx
 from PIL import Image
 
-from freefall_win import capture, computer_use as CU, live, mcp_server, providers, uia
-from freefall_win.commands import parse
-from freefall_win.config import Settings
-from freefall_win.providers import Msg, lines_from, make_provider
+from freefall_win.desktop import capture
+from freefall_win.providers import computer_use as CU
+from freefall_win.voice import live
+from freefall_win.agent import mcp_server
+from freefall_win.providers import llm as providers
+from freefall_win.desktop import uia
+from freefall_win.agent.commands import parse
+from freefall_win.core.config import Settings
+from freefall_win.providers.llm import Msg, lines_from, make_provider
 
 
 def _install(base: str, handler):
@@ -119,7 +124,7 @@ def test_mcp_protocol():
 
 
 def test_web_cdp_commands_and_safety():
-    from freefall_win.safety import SafetyGate
+    from freefall_win.core.safety import SafetyGate
     assert parse('web open "https://example.com"').verb == "web_open"
     assert parse('web click w3').args == {"target": "w3"}
     c = parse('web type w2 "hello world" submit')
@@ -134,7 +139,7 @@ def test_web_cdp_commands_and_safety():
 
 def test_voice_near_field_and_denoise():
     import numpy as np
-    from freefall_win import voice
+    from freefall_win.voice import audio as voice
     t = np.arange(800) / 16000
     hum = (0.25 * np.sin(2 * np.pi * 60 * t) * 32767).astype(np.int16).tobytes()
     v = (0.25 * np.sin(2 * np.pi * 1000 * t) * 32767).astype(np.int16).tobytes()
@@ -161,7 +166,7 @@ def test_voice_near_field_and_denoise():
 
 def test_privacy_mask_and_workflow_memory_and_patch(tmp_path, monkeypatch):
     import numpy as np
-    from freefall_win import memory
+    from freefall_win.core import memory
     # 1. 隐私窗口涂黑
     f = capture.Frame(Image.new("RGB", (400, 200), (200, 200, 200)), 0, 0, 800, 400)
     masked = capture.mask_privacy(f, [(200, 100, 200, 100)])
@@ -186,7 +191,8 @@ def test_privacy_mask_and_workflow_memory_and_patch(tmp_path, monkeypatch):
 
 def test_grounder_and_adaptive_aec(monkeypatch):
     import numpy as np
-    from freefall_win import aec, grounder
+    from freefall_win.voice import aec
+    from freefall_win.providers import grounder
     # 1. locate / point 语法解析
     assert parse('locate "右上角设置齿轮"').args == {"target": "右上角设置齿轮", "action": "left"}
     assert parse('locate "图标" double').args == {"target": "图标", "action": "double"}
@@ -223,7 +229,7 @@ def test_grounder_and_adaptive_aec(monkeypatch):
 
 
 def test_fast_utterance_merge_and_next_suggestions():
-    from freefall_win import intent_fast
+    from freefall_win.agent import intent_fast
     # 1. 本地轻量多段合并（<1ms，无需 LLM）
     assert intent_fast.merge_utterances(["打开记事本。", "然后写一首诗"]) == "打开记事本然后写一首诗"
     assert intent_fast.merge_utterances(["打开本地的 Codex，", "输入提示词生成一只猫"]) == "打开本地的 Codex，输入提示词生成一只猫"
@@ -242,7 +248,8 @@ def test_fast_utterance_merge_and_next_suggestions():
 
 
 def test_memory_fast_replay_and_new_instant(tmp_path, monkeypatch):
-    from freefall_win import instant, memory
+    from freefall_win.agent import instant
+    from freefall_win.core import memory
     monkeypatch.setattr(memory, "_mem_file", lambda: tmp_path / "memory.json")
     memory.record_success("打开记事本写早安", "notepad.exe", ['open "notepad"', 'type "早安"'], "ok")
     assert memory.fast_replay("打开记事本写早安", "notepad.exe") == ['open "notepad"', 'type "早安"']
@@ -256,7 +263,7 @@ def test_memory_fast_replay_and_new_instant(tmp_path, monkeypatch):
 
 
 def test_default_stt_is_xiaomi_mimo():
-    from freefall_win.config import Settings
+    from freefall_win.core.config import Settings
     s = Settings()
     assert s.stt == "custom"
     assert s.stt_model == "mimo-v2.5-asr"
@@ -267,7 +274,7 @@ def test_default_stt_is_xiaomi_mimo():
 
 def test_onboarding_dialog_steps():
     from PySide6.QtWidgets import QApplication
-    from freefall_win.config import Settings
+    from freefall_win.core.config import Settings
     from freefall_win.ui.onboarding_dialog import OnboardingDialog
 
     app = QApplication.instance() or QApplication([])
@@ -281,8 +288,8 @@ def test_onboarding_dialog_steps():
 
 
 def test_browser_tab_selection_and_commands(monkeypatch):
-    from freefall_win.browser import BrowserCDP
-    from freefall_win.commands import parse
+    from freefall_win.browser.cdp import BrowserCDP
+    from freefall_win.agent.commands import parse
 
     c1 = parse('web tab "2"')
     assert c1.verb == "web_tab" and c1.args["query"] == "2"
@@ -315,8 +322,8 @@ def test_browser_tab_selection_and_commands(monkeypatch):
 
 def test_extension_bridge_and_dual_channel_controller(monkeypatch):
     import asyncio, json, threading, time
-    from freefall_win.browser import BrowserCDP, BrowserController
-    from freefall_win.browser_bridge import ExtensionBridge
+    from freefall_win.browser.cdp import BrowserCDP, BrowserController
+    from freefall_win.browser.bridge import ExtensionBridge
 
     # 启动独立端口上的桥接服务，并用真实 WebSocket 客户端模拟 Chrome 扩展
     bridge = ExtensionBridge(port=19325)
@@ -377,9 +384,9 @@ def test_extension_bridge_and_dual_channel_controller(monkeypatch):
 
 
 def test_dual_monitor_detection_and_control_indicator(monkeypatch):
-    from freefall_win import win32
-    from freefall_win.browser import _js_control_overlay
-    from freefall_win.commands import parse
+    from freefall_win.desktop import win32
+    from freefall_win.browser.cdp import _js_control_overlay
+    from freefall_win.agent.commands import parse
 
     mons = [
         win32.Monitor(0, r"\\.\DISPLAY1", 0, 0, 1920, 1080, True),
@@ -404,7 +411,7 @@ def test_dual_monitor_detection_and_control_indicator(monkeypatch):
 
 
 def test_fast_web_primitives_and_dirty_batch():
-    from freefall_win.commands import parse
+    from freefall_win.agent.commands import parse
 
     c_scroll = parse("web scroll down")
     assert c_scroll.verb == "web_scroll" and c_scroll.args["direction"] == "down"
@@ -413,7 +420,7 @@ def test_fast_web_primitives_and_dirty_batch():
     c_key = parse('web key "Enter"')
     assert c_key.verb == "web_key" and c_key.args["key"] == "Enter"
 
-    from freefall_win.browser import _js_control_overlay
+    from freefall_win.browser.cdp import _js_control_overlay
     js = _js_control_overlay(True, "freefall-win · 正在点击「发送」")
     assert "__ff_virtual_cursor" in js
     assert "__ffMoveCursorToEl" in js

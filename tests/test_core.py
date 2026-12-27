@@ -1,8 +1,8 @@
-from freefall_win.commands import ParseError, parse, quote, tokenize
-from freefall_win.instant import match, plan
-from freefall_win.keys import parse_combo
-from freefall_win.providers import lines_from
-from freefall_win.safety import SafetyGate
+from freefall_win.agent.commands import ParseError, parse, quote, tokenize
+from freefall_win.agent.instant import match, plan
+from freefall_win.desktop.keys import parse_combo
+from freefall_win.providers.llm import lines_from
+from freefall_win.core.safety import SafetyGate
 import pytest
 
 
@@ -107,7 +107,7 @@ def test_lines_from_stream():
 
 
 def test_resolve_open_local_before_web(monkeypatch):
-    from freefall_win import executor
+    from freefall_win.desktop import executor
     fake_apps = [
         ("chatgpt", "Chrome._crx_afghpkfhdbmnkimbbfokcefleb"),
         ("ChatGPT", "OpenAI.Codex_2p2nqsd0c76g0!App"),

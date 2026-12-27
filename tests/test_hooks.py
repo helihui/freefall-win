@@ -1,4 +1,4 @@
-from freefall_win.hooks import Hooks, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN
+from freefall_win.desktop.hooks import Hooks, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN
 
 CTRL, LWIN, SHIFT, SPACE, ESC, A = 0xA2, 0x5B, 0xA0, 0x20, 0x1B, 0x41
 

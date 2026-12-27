@@ -14,9 +14,9 @@ import re
 import threading
 from typing import Any, Iterator, Mapping
 
-from .commands import MAX_TYPE_CHARS, MAX_WAIT_MS, quote
-from .keys import normalize
-from .providers import Msg, Provider, ProviderError, _b64, _scrub
+from freefall_win.agent.commands import MAX_TYPE_CHARS, MAX_WAIT_MS, quote
+from freefall_win.desktop.keys import normalize
+from freefall_win.providers.llm import Msg, Provider, ProviderError, _b64, _scrub
 
 _CU_KEY_ALIASES = {
     "control_l": "ctrl", "control_r": "ctrl", "ctrl_l": "ctrl", "ctrl_r": "ctrl",

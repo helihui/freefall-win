@@ -4,9 +4,11 @@ import time
 
 from PIL import Image
 
-from freefall_win import agent as A
-from freefall_win import capture, uia, win32
-from freefall_win.config import Settings
+from freefall_win.agent import loop as A
+from freefall_win.desktop import capture
+from freefall_win.desktop import uia
+from freefall_win.desktop import win32
+from freefall_win.core.config import Settings
 
 
 class FakeExec:
@@ -54,7 +56,7 @@ def _setup(monkeypatch, settings, turns, confirm=lambda d, r: True):
     monkeypatch.setattr(win32, "active_app", lambda: ("notepad.exe", "无标题"))
     monkeypatch.setattr(win32, "running_apps", lambda: [("notepad.exe", "无标题", "C:\\Windows\\notepad.exe")])
     monkeypatch.setattr(A, "installed_apps", lambda: [("记事本", "Microsoft.WindowsNotepad")])
-    from freefall_win import executor as EX
+    from freefall_win.desktop import executor as EX
     monkeypatch.setattr(EX, "start_apps", lambda refresh=False: [("记事本", "Microsoft.WindowsNotepad")])
     monkeypatch.setattr(win32, "cursor_pos", lambda: (600, 500))
     monkeypatch.setattr(capture, "capture", lambda m, e=1280: capture.Frame(Image.new("RGB", (1000, 500)), 100, 0, 2000, 1000))

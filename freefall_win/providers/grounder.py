@@ -24,9 +24,9 @@ from dataclasses import dataclass
 
 from PIL import Image
 
-from . import capture
-from .config import Settings, get_key
-from .providers import client_for
+from freefall_win.desktop import capture
+from freefall_win.core.config import Settings, get_key
+from freefall_win.providers.llm import client_for
 
 _GROUND_PROMPT = (
     "You are a precision UI grounding model. Locate the exact center of the requested UI element "

@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .keys import normalize, parse_combo
+from freefall_win.desktop.keys import normalize, parse_combo
 
 MAX_TYPE_CHARS = 4000
 MAX_WAIT_MS = 10000

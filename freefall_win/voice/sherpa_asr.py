@@ -12,7 +12,7 @@ from typing import Callable
 import httpx
 import numpy as np
 
-from .config import data_dir
+from freefall_win.core.config import data_dir
 
 MODEL_DIR_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 MODEL_URLS = [

@@ -10,7 +10,7 @@ import mss
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import win32
+from freefall_win.desktop import win32
 
 _local = threading.local()
 

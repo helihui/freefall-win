@@ -7,9 +7,9 @@ from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
                                QLineEdit, QProgressBar, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget, QPlainTextEdit)
 
-from .. import config
-from ..config import LIVE_CHOICES, MODES, PRESETS, STT_CHOICES, Settings
-from ..executor import installed_apps
+from freefall_win.core import config
+from freefall_win.core.config import LIVE_CHOICES, MODES, PRESETS, STT_CHOICES, Settings
+from freefall_win.desktop.executor import installed_apps
 from .theme import eye_icon as app_icon_eye
 
 DISCLOSURE = (
@@ -111,7 +111,7 @@ class SettingsDialog(QDialog):
         self.bar = QLineEdit()
         self.mic_device = QComboBox()
         self.mic_device.addItem("自动（仅真实物理麦克风，优先硬件降噪）", "")
-        from ..voice import list_microphones
+        from freefall_win.voice.audio import list_microphones
         for _idx, name in list_microphones():
             self.mic_device.addItem(name, name)
         self.mic_sens = QComboBox()
@@ -280,7 +280,7 @@ class SettingsDialog(QDialog):
         self.mic_sens.setCurrentIndex(max(0, self.mic_sens.findData(s.mic_sensitivity)))
         self.block_sys_audio.setChecked(s.block_system_audio)
         self.aec_cb.setChecked(s.aec_enabled)
-        from .. import sherpa_asr
+        from freefall_win.voice import sherpa_asr
         if sherpa_asr.is_ready():
             self.dl_sherpa_btn.setText("离线模型已就绪")
             self.dl_sherpa_btn.setEnabled(False)
@@ -308,7 +308,8 @@ class SettingsDialog(QDialog):
         self.memory_cb.setChecked(s.workflow_memory)
         self.privacy_apps.setText(s.privacy_apps)
         self.private_app.setText(s.private_app)
-        from .. import memory as _mem, win32 as _w32
+        from freefall_win.core import memory as _mem
+        from freefall_win.desktop import win32 as _w32
         self.autostart.setChecked(_w32.get_autostart())
         self.clear_mem_out.setText(f"已学习 {len(_mem.load_all())} 条")
         self.turns.setValue(s.max_turns)
@@ -429,7 +430,7 @@ class SettingsDialog(QDialog):
         self.test_btn.setEnabled(False)
 
         def run():
-            from ..providers import Msg, make_provider
+            from freefall_win.providers.llm import Msg, make_provider
             import time
             t0 = time.perf_counter()
             try:
@@ -464,7 +465,7 @@ class SettingsDialog(QDialog):
 
         def run():
             import os, tempfile, time, wave
-            from ..voice import transcribe
+            from freefall_win.voice.audio import transcribe
             t0 = time.perf_counter()
             tmp = os.path.join(tempfile.gettempdir(), "freefall_stt_test.wav")
             try:
@@ -505,7 +506,7 @@ class SettingsDialog(QDialog):
 
     def _toggle_mic_meter(self, on: bool):
         if on:
-            from ..voice import RATE, analyze_voice_frame, open_mic_stream
+            from freefall_win.voice.audio import RATE, analyze_voice_frame, open_mic_stream
             self._meter_level = 0.0
 
             def on_pcm(b: bytes):
@@ -542,7 +543,7 @@ class SettingsDialog(QDialog):
 
         def run():
             from PySide6.QtCore import QMetaObject, Q_ARG
-            from .. import sherpa_asr
+            from freefall_win.voice import sherpa_asr
             try:
                 sherpa_asr.download_model(
                     lambda msg: QMetaObject.invokeMethod(self, "_stt_test_done", Qt.QueuedConnection, Q_ARG(str, msg))
@@ -565,7 +566,7 @@ class SettingsDialog(QDialog):
         self.dl_sherpa_btn.setEnabled(True)
 
     def _clear_memory(self):
-        from .. import memory as _mem
+        from freefall_win.core import memory as _mem
         n = _mem.clear()
         self.clear_mem_out.setText(f"已清除 {n} 条")
 
@@ -577,7 +578,7 @@ class SettingsDialog(QDialog):
         self._store_keys(s)
         import sys
         from pathlib import Path
-        from .. import win32 as _w32
+        from freefall_win.desktop import win32 as _w32
         exe = Path(sys.executable)
         pyw = exe.with_name("pythonw.exe")
         cmd = f'"{pyw if pyw.exists() else exe}" -m freefall_win'

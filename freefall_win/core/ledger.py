@@ -9,7 +9,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .config import data_dir
+from freefall_win.core.config import data_dir
 
 _LONG_KW = re.compile(
     r"慢慢做|长任务|仔细核对|依次|逐个|逐篇|逐条|批量|全部|所有|对比|核对|汇总|同步|搬运|整理|填表|报销|采购|交叉|多步|校验|询问"

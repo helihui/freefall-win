@@ -11,7 +11,7 @@ import wave
 import httpx
 import numpy as np
 
-from .config import Settings, get_key
+from freefall_win.core.config import Settings, get_key
 
 RATE = 16000
 
@@ -331,7 +331,7 @@ def _pick_stt(s: Settings) -> str:
     for p in ("openai", "groq", "gemini"):
         if get_key(p):
             return p
-    from . import sherpa_asr
+    from freefall_win.voice import sherpa_asr
     if sherpa_asr.is_ready():
         return "sherpa"
     return "local"
@@ -340,7 +340,7 @@ def _pick_stt(s: Settings) -> str:
 def _transcribe_chat_audio(base: str, model: str, key: str, wav_bytes: bytes, language: str) -> str:
     """走 OpenAI 兼容 /chat/completions + input_audio（小米 MiMo-V2.5-ASR、Qwen-Audio、GPT-4o-audio 等）。"""
     import base64
-    from .providers import client_for
+    from freefall_win.providers.llm import client_for
     b64 = base64.b64encode(wav_bytes).decode("ascii")
     is_mimo = "mimo" in model.lower() or "xiaomimimo" in base.lower()
     audio_part = (
@@ -373,7 +373,7 @@ def transcribe(pcm: bytes, s: Settings, *, denoise: bool = True) -> str:
         pcm = denoise_pcm(pcm, rate=RATE)
     kind = _pick_stt(s)
     if kind in ("openai", "groq", "custom"):
-        from .providers import client_for
+        from freefall_win.providers.llm import client_for
         base = {"openai": "https://api.openai.com/v1", "groq": "https://api.groq.com/openai/v1"}.get(kind, s.stt_base_url.rstrip("/"))
         model = s.stt_model or {"openai": "gpt-4o-mini-transcribe", "groq": "whisper-large-v3-turbo"}.get(kind, "whisper-1")
         key = {"openai": get_key("openai"), "groq": get_key("groq")}.get(kind) or (
@@ -424,7 +424,7 @@ def transcribe(pcm: bytes, s: Settings, *, denoise: bool = True) -> str:
         text = "".join(p.get("text", "") for c in r.json().get("candidates", [])
                        for p in c.get("content", {}).get("parts", []) if not p.get("thought")).strip()
     elif kind == "sherpa":
-        from . import sherpa_asr
+        from freefall_win.voice import sherpa_asr
         try:
             text = sherpa_asr.transcribe_pcm(pcm, RATE, s.language or "auto")
         except Exception as e:  # noqa: BLE001

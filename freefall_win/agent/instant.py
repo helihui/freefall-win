@@ -13,8 +13,8 @@ import math
 import re
 from dataclasses import dataclass
 
-from .commands import MAX_TYPE_CHARS, quote
-from .keys import parse_combo
+from freefall_win.agent.commands import MAX_TYPE_CHARS, quote
+from freefall_win.desktop.keys import parse_combo
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 120

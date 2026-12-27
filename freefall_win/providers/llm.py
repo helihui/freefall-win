@@ -18,7 +18,7 @@ from typing import Iterator
 
 import httpx
 
-from .config import Settings, get_key
+from freefall_win.core.config import Settings, get_key
 
 
 class ProviderError(RuntimeError):
@@ -239,13 +239,13 @@ def make_provider(settings: Settings) -> Provider:
     if fmt == "demo":
         return Demo(settings)
     if fmt == "gemini-cu":
-        from .computer_use import GeminiComputerUse
+        from freefall_win.providers.computer_use import GeminiComputerUse
         return GeminiComputerUse(settings)
     if fmt == "openai-cu":
-        from .computer_use import OpenAIComputerUse
+        from freefall_win.providers.computer_use import OpenAIComputerUse
         return OpenAIComputerUse(settings)
     if fmt == "anthropic-cu":
-        from .computer_use import AnthropicComputerUse
+        from freefall_win.providers.computer_use import AnthropicComputerUse
         return AnthropicComputerUse(settings)
     if fmt == "anthropic":
         return Anthropic(settings)

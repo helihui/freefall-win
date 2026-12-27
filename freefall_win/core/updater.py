@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import httpx
 
-from . import __version__
+from .. import __version__
 
 RELEASE_API = "https://api.github.com/repos/helihui/freefall-win/releases/latest"
 

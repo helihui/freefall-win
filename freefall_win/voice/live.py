@@ -19,11 +19,13 @@ from typing import Callable
 import certifi
 import numpy as np
 
-from . import capture, uia, win32
-from .agent import Agent
-from .config import Settings, get_key
-from .intent_fast import merge_utterances
-from .voice import (MIC_THRESHOLDS, RATE, Speaker, STTError, SystemAudioMeter,
+from freefall_win.desktop import capture
+from freefall_win.desktop import uia
+from freefall_win.desktop import win32
+from freefall_win.agent.loop import Agent
+from freefall_win.core.config import Settings, get_key
+from freefall_win.agent.intent_fast import merge_utterances
+from freefall_win.voice.audio import (MIC_THRESHOLDS, RATE, Speaker, STTError, SystemAudioMeter,
                     analyze_voice_frame, denoise_pcm, open_mic_stream, transcribe)
 
 LIVE_SYSTEM = (
@@ -325,7 +327,7 @@ class VADLiveSession:
         meter = SystemAudioMeter() if self.s.block_system_audio else None
         aec = None
         if self.s.aec_enabled:
-            from .aec import AdaptiveAEC
+            from freefall_win.voice.aec import AdaptiveAEC
             aec = AdaptiveAEC(RATE, use_loopback=True)
             if not aec.start():
                 aec = None

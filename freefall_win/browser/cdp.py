@@ -18,7 +18,7 @@ from pathlib import Path
 
 import httpx
 
-from .config import data_dir
+from freefall_win.core.config import data_dir
 
 CDP_PORT = int(os.environ.get("FREEFALL_CDP_PORT", "9222"))
 
@@ -410,7 +410,7 @@ class BrowserController:
     """统一浏览器控制器：自动协同 CDP（直连/托管）与 Chrome/Edge 扩展通道（日常浏览器免 9222 端口）。"""
 
     def __init__(self, cdp: BrowserCDP | None = None, ext=None):
-        from .browser_bridge import get_bridge
+        from freefall_win.browser.bridge import get_bridge
         self.cdp = cdp or BrowserCDP()
         self.ext = ext or get_bridge()
         self._channel: str | None = None  # "cdp" | "ext" | None

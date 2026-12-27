@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from freefall_win.ledger import TaskLedger, is_long_task
+from freefall_win.core.ledger import TaskLedger, is_long_task
 
 
 @dataclass

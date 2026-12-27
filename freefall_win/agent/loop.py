@@ -17,14 +17,20 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import app_notes, capture, instant, intent_fast, memory, uia, win32
-from .commands import ACTING, INK, Command, ParseError, describe, parse
-from .config import Settings, data_dir, redact_secrets
-from .executor import Executor, installed_apps
-from .ledger import TaskLedger, is_long_task, latest_resumable, run_deterministic_checks
-from .prompt import INTENT_PROMPT, VERIFY_GATE_PROMPT, build_context, build_intent_context, system_prompt
-from .providers import Demo, Msg, Provider, ProviderError, lines_from, make_provider
-from .safety import SafetyGate
+from freefall_win.core import app_notes
+from freefall_win.desktop import capture
+from freefall_win.agent import instant
+from freefall_win.agent import intent_fast
+from freefall_win.core import memory
+from freefall_win.desktop import uia
+from freefall_win.desktop import win32
+from freefall_win.agent.commands import ACTING, INK, Command, ParseError, describe, parse
+from freefall_win.core.config import Settings, data_dir, redact_secrets
+from freefall_win.desktop.executor import Executor, installed_apps
+from freefall_win.core.ledger import TaskLedger, is_long_task, latest_resumable, run_deterministic_checks
+from freefall_win.agent.prompt import INTENT_PROMPT, VERIFY_GATE_PROMPT, build_context, build_intent_context, system_prompt
+from freefall_win.providers.llm import Demo, Msg, Provider, ProviderError, lines_from, make_provider
+from freefall_win.core.safety import SafetyGate
 
 EventFn = Callable[[str, dict], None]
 ConfirmFn = Callable[[str, str], bool]
@@ -305,7 +311,7 @@ class Agent:
         if intent is None:
             return False
         if intent.kind == "open":
-            from .executor import resolve_open
+            from freefall_win.desktop.executor import resolve_open
             if resolve_open(intent.text)[0] in ("search", "none"):
                 return False  # 不认识的名字（可能是一句完整任务），交给模型
         ob = self._fresh_observation()
@@ -617,7 +623,7 @@ class Agent:
                     feedback.append(f"User answered {q_txt!r}: {ans!r}. Proceed accordingly.")
                     if self._web_state:
                         try:
-                            from .browser import get_browser
+                            from freefall_win.browser.cdp import get_browser
                             br = get_browser()
                             self._web_state = self._fmt_web(br.snapshot(), br.tabs())
                         except Exception:
@@ -695,7 +701,7 @@ class Agent:
                         record["checkpoints"] = sc
                         record["ledger"] = sc
                     if acted_web:
-                        from .browser import get_browser
+                        from freefall_win.browser.cdp import get_browser
                         get_browser().set_control_indicator(True, f"freefall-win · 已完成：{done_summary[:22]}")
                     if self.s.workflow_memory and not self.s.private_app and mode not in ("dry-run", "guide") and confirmed:
                         if self._ledger is not None and len(confirmed) > 10:
@@ -705,7 +711,7 @@ class Agent:
                     self.emit("done", {"text": done_summary})
                     return done_summary
             if self._web_dirty and mode not in ("dry-run", "guide"):
-                from .browser import get_browser
+                from freefall_win.browser.cdp import get_browser
                 br = get_browser()
                 self._web_state = self._fmt_web(br.snapshot(), br.tabs())
                 self._web_dirty = False
@@ -841,7 +847,7 @@ class Agent:
         elif el is not None:
             pt = el.center
         elif v == "locate":
-            from . import grounder
+            from freefall_win.providers import grounder
             self.emit("state", {"state": "working", "text": f"精确定位「{a['target'][:16]}」…"})
             gr = grounder.ground(a["target"], f, self.s)
             if gr is None:
@@ -1070,7 +1076,7 @@ class Agent:
         return f"{tab_line}Title: {snap.get('title', '')}\nURL: {snap.get('url', '')}\nWeb elements:\n{els or '(none)'}\nPage text snippet:\n{txt}"
 
     def _do_web(self, v: str, a: dict, ex: Executor, feedback: list[str] | None) -> str:
-        from .browser import get_browser
+        from freefall_win.browser.cdp import get_browser
         if ex.dry and v not in ("web_read", "web_tabs"):
             return f"将执行网页操作 {v}"
         br = get_browser()

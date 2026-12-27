@@ -12,7 +12,7 @@ import time
 from ctypes import wintypes
 from typing import Callable
 
-from .executor import TAG
+from freefall_win.desktop.executor import TAG
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)

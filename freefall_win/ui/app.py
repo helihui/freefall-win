@@ -10,12 +10,16 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from .. import APP_NAME, executor, intent_fast, uia, win32
-from ..agent import Agent
-from ..config import MODES, Settings
-from ..hooks import Hooks
-from ..live import make_live
-from ..voice import Recorder, Speaker, STTError, transcribe
+from freefall_win.desktop import executor
+from freefall_win.agent import intent_fast
+from freefall_win.desktop import uia
+from freefall_win.desktop import win32
+from .. import APP_NAME
+from freefall_win.agent.loop import Agent
+from freefall_win.core.config import MODES, Settings
+from freefall_win.desktop.hooks import Hooks
+from freefall_win.voice.live import make_live
+from freefall_win.voice.audio import Recorder, Speaker, STTError, transcribe
 from . import theme
 from .overlay import Overlay
 from .onboarding_dialog import OnboardingDialog
@@ -99,7 +103,7 @@ class FreefallApp:
             self.overlay.set_state("done", f"Freefall 已就绪 · 按住 {self.s.ptt_hotkey} 说话", hold=2.8)
 
     def _warm(self):
-        from ..browser_bridge import get_bridge
+        from freefall_win.browser.bridge import get_bridge
         get_bridge().ensure_started()
         uia.warmup()
         executor.start_apps()
@@ -146,7 +150,7 @@ class FreefallApp:
 
     def select_browser_tab(self, target: str):
         def _run():
-            from ..browser import get_browser
+            from freefall_win.browser.cdp import get_browser
             br = get_browser()
             try:
                 if target == "__clear_indicator__":

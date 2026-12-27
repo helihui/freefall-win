@@ -9,8 +9,8 @@ from PySide6.QtGui import QColor, QCursor, QGuiApplication, QKeySequence, QShort
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
-from .. import win32
-from ..config import MODES, Settings, data_dir
+from freefall_win.desktop import win32
+from freefall_win.core.config import MODES, Settings, data_dir
 
 MODE_LABELS = [("dry-run", "演练"), ("background", "后台"), ("drive", "驾驶"), ("guide", "引导")]
 ICONS = {"run": "◌", "ok": "✓", "failed": "✕", "denied": "⊘", "say": "💬", "user": "🎙", "queue": "⏳", "info": "·"}
@@ -357,7 +357,7 @@ class Panel(QWidget):
         clr.triggered.connect(lambda: self.tab_selected.emit("__clear_indicator__"))
 
     def _open_tab_menu(self):
-        from ..browser import get_browser
+        from freefall_win.browser.cdp import get_browser
         br = get_browser()
         menu = QMenu(self)
         cached = br.cached_tabs()
@@ -447,7 +447,7 @@ class Panel(QWidget):
         self.ask.setFocus()
         self.scroll_bottom()
         try:
-            from ..browser import get_browser
+            from freefall_win.browser.cdp import get_browser
             get_browser().refresh_tabs_async()
         except Exception:
             pass

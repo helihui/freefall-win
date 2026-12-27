@@ -13,9 +13,9 @@ import time
 
 
 def _cmd_run(a) -> int:
-    from . import win32
-    from .agent import Agent
-    from .config import Settings
+    from freefall_win.desktop import win32
+    from freefall_win.agent.loop import Agent
+    from freefall_win.core.config import Settings
     win32.enable_dpi_awareness()
     s = Settings.load()
     if a.provider:
@@ -47,7 +47,7 @@ def _cmd_run(a) -> int:
     agent = Agent(s, on_event, confirm)
     hooks = None
     if s.mode == "drive":
-        from .hooks import Hooks
+        from freefall_win.desktop.hooks import Hooks
         hooks = Hooks(on_kill=lambda: agent.cancel("Esc×2"), on_user_input=agent.user_input)
         hooks.start()
     print(f"任务：{a.text}  [{s.mode} · {s.provider}:{s.effective_model()}]")
@@ -64,8 +64,12 @@ def _cmd_run(a) -> int:
 
 
 def _cmd_doctor(a) -> int:
-    from . import browser_bridge, capture, uia, updater, win32
-    from .config import PRESETS, Settings, get_key
+    from freefall_win.browser import bridge as browser_bridge
+    from freefall_win.desktop import capture
+    from freefall_win.desktop import uia
+    from freefall_win.core import updater
+    from freefall_win.desktop import win32
+    from freefall_win.core.config import PRESETS, Settings, get_key
     win32.enable_dpi_awareness()
     s = Settings.load()
     ok = True
@@ -98,7 +102,7 @@ def _cmd_doctor(a) -> int:
     print(f"语音识别：{s.stt} ({s.stt_model or '默认'})  Private 白名单：{s.private_app or '关闭'}")
     print(f"浏览器扩展桥接端口：127.0.0.1:{browser_bridge.EXT_PORT}")
     if getattr(a, "ping", False):
-        from .providers import Msg, make_provider
+        from freefall_win.providers.llm import Msg, make_provider
         try:
             t0 = time.perf_counter()
             out = "".join(make_provider(s).stream('Reply with exactly: done "ok"', [Msg("user", "ping")], threading.Event()))
@@ -115,7 +119,8 @@ def _cmd_doctor(a) -> int:
 
 
 def _cmd_elements(a) -> int:
-    from . import uia, win32
+    from freefall_win.desktop import uia
+    from freefall_win.desktop import win32
     win32.enable_dpi_awareness()
     print(f"{a.delay} 秒后读取前台窗口…")
     time.sleep(a.delay)
@@ -156,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "elements":
         return _cmd_elements(a)
     if a.cmd == "mcp":
-        from .mcp_server import serve_stdio
+        from freefall_win.agent.mcp_server import serve_stdio
         return serve_stdio(live=a.live)
     from .ui.app import main as gui
     return gui()

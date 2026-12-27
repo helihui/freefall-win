@@ -124,7 +124,7 @@ def wake_chromium_accessibility(hwnd: int) -> bool:
         is_chromium = any(k in cls_name for k in ("Chrome_WidgetWin", "Chrome_RenderWidgetHostHWND", "WebView", "Electron"))
         if not is_chromium:
             # 进程名兜底检查（如 Code.exe / msedge.exe / WeChat / Notion 等）
-            from . import win32
+            from freefall_win.desktop import win32
             pid = win32.window_pid(hwnd)
             proc = (win32._proc_name(pid) if pid else "").lower()
             is_chromium = any(k in proc for k in ("chrome", "msedge", "brave", "electron", "code", "cursor", "discord", "slack", "notion", "obsidian", "wechat", "weixin"))
@@ -370,7 +370,7 @@ def focused() -> tuple[str, str, bool]:
 
 
 if __name__ == "__main__":  # 调试：列出前台窗口元素
-    from . import win32
+    from freefall_win.desktop import win32
     win32.enable_dpi_awareness()
     time.sleep(2)
     t0 = time.perf_counter()

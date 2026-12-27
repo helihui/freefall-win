@@ -19,8 +19,8 @@ import webbrowser
 from ctypes import wintypes
 from pathlib import Path
 
-from . import keys as K
-from . import win32
+from freefall_win.desktop import keys as K
+from freefall_win.desktop import win32
 
 user32 = win32.user32
 TAG = 0x46524545  # "FREE"
@@ -387,7 +387,7 @@ _apps_lock = threading.Lock()
 
 
 def _cache_file() -> Path:
-    from .config import data_dir
+    from freefall_win.core.config import data_dir
     return data_dir() / "start_apps.json"
 
 

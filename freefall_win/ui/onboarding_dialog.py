@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from ..config import Settings
+from freefall_win.core.config import Settings
 
 
 _STEPS: list[tuple[str, str, str]] = [

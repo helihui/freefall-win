@@ -28,7 +28,8 @@ if len(sys.argv) > 1 and sys.argv[1] == "--app":
     app.exec()
     sys.exit(0)
 
-from freefall_win import uia, win32
+from freefall_win.desktop import uia
+from freefall_win.desktop import win32
 
 win32.enable_dpi_awareness()
 p = subprocess.Popen([sys.executable, __file__, "--app"])
