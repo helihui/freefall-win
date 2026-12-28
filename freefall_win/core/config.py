@@ -47,7 +47,7 @@ PRESETS: dict[str, Preset] = {p.id: p for p in [
            ("OPENROUTER_API_KEY",), ("anthropic/claude-haiku-5.5", "google/gemini-3.5-flash", "openai/gpt-6-luna",
                                      "meta/muse-spark-1.3", "qwen/qwen3-vl-plus")),
     Preset("qwen", "通义千问 (DashScope)", "openai", "https://dashscope.aliyuncs.com/compatible-mode/v1",
-           "qwen3-vl-plus", ("DASHSCOPE_API_KEY",), ("qwen3-vl-plus", "qwen3-vl-flash", "qwen-vl-max-latest")),
+           "qwen3-vl-plus", ("DASHSCOPE_API_KEY",), ("qwen3-vl-plus", "qwen3-vl-flash", "qwen-vl-max-latest"), space="norm1000"),
     Preset("doubao", "豆包 (火山方舟)", "openai", "https://ark.cn-beijing.volces.com/api/v3",
            "doubao-seed-1-6-vision-250815", ("ARK_API_KEY",), ("doubao-seed-1-6-vision-250815",)),
     Preset("ollama", "Ollama (本地)", "openai", "http://localhost:11434/v1", "qwen2.5vl:7b", (),

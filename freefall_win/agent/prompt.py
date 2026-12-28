@@ -38,6 +38,7 @@ How to work:
 - Only stop mid-task without `done` when the screen will drastically change and you genuinely need to see the new layout (e.g. opening an app or navigating to a brand-new page).
 - Prefer the visible UI and its accessibility buttons for app operations; use open "..." only to launch an app when no suitable app is already running. For websites, use the browser only when no suitable local app can do the task.
 - If an element is marked [FOCUSED] and is already the target field, type "..." directly without wasting a click.
+- When looking for a person, chat, or item in an app (e.g. WeChat/QQ/Slack): if their name is NOT literally visible in Elements #N listitem rows, NEVER blindly click avatars or guess coordinates — click/type into the "搜索" (Search) edit box #N first!
 - After typing into a search or address box, press enter yourself.
 - Click the center of targets. Never guess coordinates outside the screenshot.
 - Never open, focus, or click inside Freefall's own overlay/panel window (`Freefall`).

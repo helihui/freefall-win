@@ -446,3 +446,36 @@ def test_cli_provider_routing_and_stream(monkeypatch, tmp_path):
     monkeypatch.setattr(cli_runner.subprocess, "Popen", FakeProc)
     out = list(p.stream("sys", [Msg("user", "task", [b"\xff\xd8\xff"])], threading.Event()))
     assert out == ['say "ok"\n', 'done "cli ok"\n']
+
+
+def test_qwen_norm1000_space_and_ab_loop_detection(monkeypatch):
+    from freefall_win.core.config import PRESETS
+    from freefall_win.agent.loop import Agent
+
+    assert PRESETS["qwen"].space == "norm1000"
+
+    seen_feedback = []
+
+    class FakeP:
+        name = "fake"
+        def __init__(self):
+            self.n = 0
+        def stream(self, sysp, msgs, stop):
+            self.n += 1
+            if "loop detected" in msgs[-1].text:
+                seen_feedback.append(msgs[-1].text)
+                yield 'done "recovered"'
+                return
+            # 模拟 A -> B -> A 交替重复点头像与 locate
+            if self.n in (1, 3):
+                yield "click 90 196 left"
+            else:
+                yield "wait 10"
+
+    s = Settings(provider="demo", mode="background", confirmations=False, workflow_memory=False)
+    ag = Agent(s, lambda k, d: None)
+    monkeypatch.setattr(ag, "_provider", lambda: FakeP())
+    monkeypatch.setattr(ag, "observe", lambda: _fake_ob())
+    out = ag._plan_loop("打开老婆大人聊天框", "background", {"steps": []})
+    assert out == "recovered"
+    assert len(seen_feedback) == 1

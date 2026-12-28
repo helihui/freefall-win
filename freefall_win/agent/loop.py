@@ -194,6 +194,10 @@ class Agent:
                 if r:
                     mon = win32.monitor_for_point(r[0] + r[2] // 2, r[1] + r[3] // 2)
         ours = hwnd and win32.window_pid(hwnd) == __import__("os").getpid()
+        if not self._forced_monitor and hwnd and not ours:
+            r = win32.window_rect(hwnd)
+            if r and r[2] > 80 and r[3] > 80:
+                mon = win32.monitor_for_point(r[0] + r[2] // 2, r[1] + r[3] // 2)
         clip = (mon.left, mon.top, mon.width, mon.height)
         priv_pats = [x.strip() for x in (self.s.privacy_apps or "").split(",") if x.strip()]
         priv_only = (self.s.private_app or "").strip()
@@ -385,6 +389,7 @@ class Agent:
         empty_turns = 0
         last_turn_raw = ""
         repeat_turns = 0
+        recent_turn_cmds: list[str] = []
         ask_count = len(self._ledger.questions) if self._ledger else 0
         task_t0 = time.monotonic()
         last_fp = self._ledger.state_fingerprint() if self._ledger else ""
@@ -648,12 +653,16 @@ class Agent:
                     return None
 
             raw_text = "\n".join(raw)
-            if raw_text and raw_text == last_turn_raw:
+            if raw_text:
+                recent_turn_cmds.append(raw_text)
+                recent_turn_cmds = recent_turn_cmds[-6:]
+            if raw_text and (raw_text == last_turn_raw or recent_turn_cmds.count(raw_text) >= 2):
                 repeat_turns += 1
                 if repeat_turns >= 1:
                     feedback.append(
-                        f"You repeated {raw_text!r} with no progress. STOP repeating: "
-                        "check for blocking popups/login walls, scroll/web scroll down, use `locate \"target\"` for visual click, or switch desktop ↔ web."
+                        f"You repeated {raw_text!r} with no progress (loop detected). STOP clicking the same spot/avatar! "
+                        "If looking for a contact/item not visible in Elements #N, use the \"搜索\" (Search) box #N and type the name, "
+                        "or check for blocking popups / switch desktop ↔ web."
                     )
             else:
                 last_turn_raw = raw_text
